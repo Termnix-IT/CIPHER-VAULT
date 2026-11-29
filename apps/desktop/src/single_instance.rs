@@ -1,9 +1,10 @@
 //! One app per data folder. A second launch brings the first window forward and exits before it
 //! opens the vault, so two processes never hold the same vault's keys or switch it at once.
 //!
-//! A named mutex marks the running app. Nothing is sent between the two processes: the second one
-//! only looks for the first one's window, so this adds no way for other programs to reach the app.
-//! The name is derived from the folder, so separate test folders do not block each other.
+//! A named mutex marks the running app. The second process sends the first one nothing but a
+//! request to show its window (tray.rs), which the first one may have put in the tray. Showing a
+//! window is something any program on the desktop can already do, so this adds no way to reach
+//! the vault. The name is derived from the folder, so separate test folders do not block each other.
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -23,22 +24,40 @@ impl Drop for Instance {
     }
 }
 
-/// "Local\" keeps the name inside the signed-in Windows session, as each user has their own vault.
-pub fn mutex_name(directory: &Path) -> String {
+/// The folder's key: the same folder however it is written, without showing its path.
+pub fn folder_key(directory: &Path) -> String {
     // Windows paths ignore case, and the canonical form removes "..", short names and links.
     let canonical = std::fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
     let digest = Sha256::digest(canonical.to_string_lossy().to_lowercase().as_bytes());
-    let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("Local\\CipherVault-{hex}")
+    digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// None when the app already runs on this folder; its window has then been brought forward.
-pub fn claim(directory: &Path) -> Result<Option<Instance>, String> {
+/// "Local\" keeps the name inside the signed-in Windows session, as each user has their own vault.
+pub fn mutex_name(directory: &Path) -> String {
+    format!("Local\\CipherVault-{}", folder_key(directory))
+}
+
+/// None when the app already runs on this folder. Its window has then been shown, unless `summon`
+/// is false: a start at sign-in leaves the running app as it is.
+pub fn claim(directory: &Path, summon: bool) -> Result<Option<Instance>, String> {
     let name = HSTRING::from(mutex_name(directory));
     let handle = unsafe { CreateMutexW(None, false, &name) }.map_err(|_| "The check for another running copy failed.".to_string())?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         let _ = unsafe { CloseHandle(handle) };
-        bring_forward_running_window();
+        // An app still starting may not have its tray window yet, so it is asked again for a moment.
+        // Only an app without a tray (one from before it, or whose tray failed) is found by its program.
+        if summon {
+            let key = folder_key(directory);
+            let asked = (0..10).any(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                crate::tray::summon_running(&key)
+            });
+            if !asked {
+                bring_forward_running_window();
+            }
+        }
         return Ok(None);
     }
     Ok(Some(Instance(handle)))
@@ -111,12 +130,13 @@ mod tests {
     #[test]
     fn the_same_folder_is_claimed_once_however_it_is_written() {
         let path = folder();
-        let first = claim(&path).unwrap();
+        let first = claim(&path, false).unwrap();
         assert!(first.is_some());
         let spelled_differently = std::path::PathBuf::from(path.to_string_lossy().to_uppercase()).join(".");
-        assert!(claim(&spelled_differently).unwrap().is_none(), "another spelling of the same folder");
+        assert!(claim(&spelled_differently, false).unwrap().is_none(), "another spelling of the same folder");
+        assert_eq!(folder_key(&spelled_differently), folder_key(&path));
         let other = folder();
-        assert!(claim(&other).unwrap().is_some(), "another folder is independent");
+        assert!(claim(&other, false).unwrap().is_some(), "another folder is independent");
         drop(first);
         let _ = std::fs::remove_dir(&path);
         let _ = std::fs::remove_dir(&other);

@@ -4,7 +4,11 @@
 // vault, audits it, changes its master password and opens it with the new one. It copies through the
 // e2e build's fake clipboard (the user's clipboard is never written), checks that copies expire and that
 // screen lock and sleep notifications lock the vault and clear the copy, that a second launch on the same
-// folder exits, and that closing the window locks, clears and exits. This build is not the setup, so the
+// folder exits, that closing the window puts it in the tray, where the vault keeps its state, its idle limit
+// and its menu's lock, and that with the tray turned off closing locks, clears and exits. A start at sign-in
+// stays hidden and locked, and the tray's "アプリを終了", the screen's and Windows ending the session each end
+// the app completely. The tray's clicks are sent to its window as Windows sends them, and its menu items
+// through the e2e build's marker file, since the real menu would wait for a person. This build is not the setup, so the
 // version dialog offers only the releases page and checking for updates does nothing. The call-up shortcut
 // is set through the screen and pressed through the e2e build's marker file, so no real key is needed;
 // the compact window is resized and its size is kept for the next time. Questions are the app's own
@@ -62,6 +66,23 @@ const choose = (page, selector, value) => page.evaluate(`(() => {
   Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, ${JSON.stringify(value)});
   select.dispatchEvent(new Event("change", { bubbles: true }));
 })()`);
+// The tray icon's callback (WM_APP + 1) as Windows sends it with NOTIFYICON_VERSION_4: the event in the
+// low word of lParam, the icon's id in the high word.
+const TRAY_DOUBLE_CLICK = [0x8001, 0, (1 << 16) | 0x203];
+const WM_ENDSESSION = 0x16;
+/** Whether a process shows its main window, found by its title among its top-level windows. */
+const windowShown = (pid) => powershell(`Add-Type -Namespace E2E -Name Find -MemberDefinition '
+    public delegate bool EnumProc(System.IntPtr w, System.IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, System.IntPtr l);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr w, out uint p);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr w);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr w, System.Text.StringBuilder s, int n);'
+  $script:found = $false
+  [void][E2E.Find]::EnumWindows({ param($h, $l) $p = 0; [void][E2E.Find]::GetWindowThreadProcessId($h, [ref]$p)
+    $t = New-Object System.Text.StringBuilder 64; [void][E2E.Find]::GetWindowText($h, $t, 64)
+    if ($p -eq ${pid} -and [E2E.Find]::IsWindowVisible($h) -and $t.ToString() -eq "CIPHER VAULT") { $script:found = $true; return $false }
+    $true }, [System.IntPtr]::Zero)
+  $script:found`) === "True";
 const lockScreenShown = (page) => page.evaluate(`!!document.querySelector('input[aria-label="マスターパスワード"]')`);
 
 async function type(page, selector, text) {
@@ -110,16 +131,40 @@ function startupRefusals(base) {
   return result;
 }
 
+/** Starts the app once more on the test folder, runs `act` and waits for the app to end by itself. */
+async function briefRun(port, args, act) {
+  const run = startE2eProcess(exe, port, { CIPHER_VAULT_E2E_DEBUG_PORT: String(port), CIPHER_VAULT_E2E_PROFILE: path.join(base, `profile-${port}`),
+    CIPHER_VAULT_DATA_DIR: data, CIPHER_VAULT_E2E_DOWNLOADS: downloads, CIPHER_VAULT_E2E_TRAY_FILE: trayFile }, args);
+  let runPage;
+  try {
+    runPage = await connect(port);
+    await until("the screen", () => runPage.evaluate(`document.readyState === "complete" && !!window.passwordManager`));
+    await until("the tray", () => run.events.some((event) => event.startsWith("tray-window ")));
+    const outcome = await act(runPage, run);
+    await until("the app to exit", () => run.child.exitCode !== null);
+    const reports = [...new Set(run.events.filter((event) => /^(vault-locked|clipboard-clear|tray-command|quit-requested|tray-removed|exit-complete)/.test(event)))];
+    return { ...outcome, exitCode: run.child.exitCode, reports };
+  } catch (error) {
+    console.error(JSON.stringify({ port, stderr: run.errors.join(""), events: run.events }));
+    throw error;
+  } finally {
+    runPage?.close();
+    run.child.kill();
+    await until("the app to exit", () => run.child.exitCode !== null || run.child.signalCode !== null).catch(() => undefined);
+  }
+}
+
 // A fresh WebView2 profile and vault folder for each run, so the check never touches a real install.
 const base = mkdtempSync(path.join(tmpdir(), "cipher-vault-e2e-"));
 const profile = path.join(base, "profile");
 const data = path.join(base, "data");
 const downloads = path.join(base, "downloads");
 const summonFile = path.join(base, "summon");
+const trayFile = path.join(base, "tray");
 mkdirSync(data);
 mkdirSync(downloads);
 const result = { startupRefusals: startupRefusals(base) };
-const { child, events, errors } = startE2eProcess(exe, PORT, { CIPHER_VAULT_E2E_DEBUG_PORT: String(PORT), CIPHER_VAULT_E2E_PROFILE: profile, CIPHER_VAULT_DATA_DIR: data, CIPHER_VAULT_E2E_DOWNLOADS: downloads, CIPHER_VAULT_E2E_SUMMON_FILE: summonFile });
+const { child, events, errors } = startE2eProcess(exe, PORT, { CIPHER_VAULT_E2E_DEBUG_PORT: String(PORT), CIPHER_VAULT_E2E_PROFILE: profile, CIPHER_VAULT_DATA_DIR: data, CIPHER_VAULT_E2E_DOWNLOADS: downloads, CIPHER_VAULT_E2E_SUMMON_FILE: summonFile, CIPHER_VAULT_E2E_TRAY_FILE: trayFile });
 let page;
 try {
   page = await connect(PORT);
@@ -715,6 +760,113 @@ try {
   result.copyRefusedForOtherSession = await settle(page, `window.passwordManager.copyText("x", "another-session")`);
   assert.ok(result.copyRefusedForOtherSession.error);
 
+  // ---- The tray. The close button hides the window there: the vault keeps its state, the page stops
+  // being drawn and hides what it showed, and the tray brings it back, locks it or opens the settings.
+  const trayWindow = events.find((event) => event.startsWith("tray-window ")).split(" ")[1];
+  const trayEvents = (since) => events.slice(since).filter((event) => /^(window-(hidden|shown)|tray-(notice|command|state)|vault-locked)/.test(event));
+  const concealed = () => page.evaluate(`document.documentElement.hasAttribute("data-concealed")`);
+  const inTray = async () => !windowShown(child.pid) && await concealed() && await page.evaluate(`document.visibilityState === "hidden"`);
+  const backFromTray = async () => windowShown(child.pid) && !(await concealed()) && await page.evaluate(`document.visibilityState === "visible"`);
+  const toTray = async (label) => {
+    await click(page, ".window-control--close");
+    await until(label, inTray);
+  };
+  result.tray = { settings: await page.evaluate("window.passwordManager.getDesktopSettings()") };
+  assert.deepEqual(result.tray.settings, { closeToTray: true, trayNotice: true, autostart: { available: true, enabled: false, blocked: false } }, "the tray is on by default, the start at sign-in off");
+  await click(page, `button[data-entry-id="${carried.id}"]`);
+  await until("the selected entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "画面で追加"`));
+  assert.equal(await page.evaluate(`document.querySelector(".window-control--close").getAttribute("aria-label")`), "タスクトレイに格納");
+  mark = events.length;
+  await toTray("the window in the tray");
+  result.tray.hidden = { events: trayEvents(mark), unlocked: (await status(page)).isUnlocked, running: child.exitCode === null };
+  assert.deepEqual(result.tray.hidden, { events: ["window-hidden", "tray-notice"], unlocked: true, running: true });
+  // The double click brings it back as it was: still open, at the same entry, without a password.
+  mark = events.length;
+  sendOsMessage(trayWindow, TRAY_DOUBLE_CLICK);
+  await until("the window back from the tray", backFromTray);
+  result.tray.shown = { events: trayEvents(mark), unlocked: (await status(page)).isUnlocked, entry: await page.evaluate(`document.querySelector(".inspector-title")?.textContent`) };
+  assert.deepEqual(result.tray.shown, { events: ["tray-command open", "window-shown"], unlocked: true, entry: "画面で追加" });
+  // Hidden again: the notice was the first time only. The tray's lock acts on the hidden window, whose
+  // page drops the entry for the lock screen at once, still without being drawn.
+  mark = events.length;
+  await toTray("the window in the tray again");
+  writeFileSync(trayFile, "lock");
+  await until("the lock from the tray", () => events.slice(mark).includes("tray-state locked"));
+  await until("the lock screen behind the tray", async () => await lockScreenShown(page) && !(await page.evaluate(`document.body.textContent.includes("画面で追加")`)));
+  result.tray.lockedHidden = { events: trayEvents(mark), unlocked: (await status(page)).isUnlocked, inTray: await inTray() };
+  assert.deepEqual(result.tray.lockedHidden, { events: ["window-hidden", "tray-command lock", "vault-locked manual", "tray-state locked"], unlocked: false, inTray: true });
+  // "設定" while locked shows the lock screen only.
+  mark = events.length;
+  writeFileSync(trayFile, "settings");
+  await until("the window back for the settings", backFromTray);
+  await sleep(600);
+  result.tray.lockedSettings = await page.evaluate(`({ dialog: !!document.querySelector("dialog[open]"), lockScreen: !!document.querySelector('input[aria-label="マスターパスワード"]') })`);
+  assert.deepEqual(result.tray.lockedSettings, { dialog: false, lockScreen: true });
+  // A second launch brings the hidden window back; a start at sign-in leaves it in the tray.
+  await toTray("the locked window in the tray");
+  const signInAgain = spawnSync(exe, ["--autostart"], { env: { ...process.env, CIPHER_VAULT_DATA_DIR: data }, encoding: "utf8", timeout: 20000 });
+  await sleep(800);
+  result.tray.signInAgain = { exitCode: signInAgain.status, reported: signInAgain.stdout.includes("e2e-event already-running"), inTray: await inTray() };
+  assert.deepEqual(result.tray.signInAgain, { exitCode: 0, reported: true, inTray: true });
+  mark = events.length;
+  const launchAgain = spawnSync(exe, [], { env: { ...process.env, CIPHER_VAULT_DATA_DIR: data }, encoding: "utf8", timeout: 20000 });
+  await until("the window back from a second launch", backFromTray);
+  result.tray.launchAgain = { exitCode: launchAgain.status, reported: launchAgain.stdout.includes("e2e-event already-running"), events: trayEvents(mark) };
+  assert.deepEqual(result.tray.launchAgain, { exitCode: 0, reported: true, events: ["tray-command open", "window-shown"] });
+  // "設定" while open shows the window with the settings, which hold the tray's three settings.
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("unlocked again", async () => (await status(page)).isUnlocked);
+  await toTray("the open window in the tray");
+  writeFileSync(trayFile, "settings");
+  await until("the settings from the tray", async () => await backFromTray() && await page.evaluate(`!!document.querySelector(".settings-dialog[open]")`));
+  const trayChecks = `[...document.querySelectorAll(".settings-dialog input[type=checkbox]")].slice(1).map((node) => [node.parentElement.textContent.trim(), node.checked, node.disabled])`;
+  await until("the tray settings read", () => page.evaluate(`!document.querySelector(".settings-inline-check input").disabled`));
+  result.tray.settingsDialog = await page.evaluate(trayChecks);
+  assert.deepEqual(result.tray.settingsDialog, [
+    ["ウィンドウを閉じるときはタスクトレイに格納する", true, false],
+    ["格納したことを通知する（起動してから最初の1回だけ）", true, false],
+    ["Windowsへのサインイン時に起動する", false, false]
+  ]);
+  await screenshot(page, screenshotDirectory, "tauri-shell-settings-tray");
+  // The start at sign-in, turned on through the screen. The e2e build writes the entry it would add to
+  // the registry into the test folder instead.
+  await page.evaluate(`[...document.querySelectorAll(".settings-dialog input[type=checkbox]")][3].click()`);
+  await click(page, '.settings-dialog button[type="submit"]');
+  await until("the saved tray settings", async () => !(await page.evaluate(`!!document.querySelector("dialog[open]")`)));
+  const autostartFile = path.join(data, "autostart-e2e.txt");
+  result.tray.autostart = { entry: readFileSync(autostartFile, "utf8"), state: (await page.evaluate("window.passwordManager.getDesktopSettings()")).autostart };
+  assert.deepEqual(result.tray.autostart, { entry: `"${path.resolve(exe)}" --autostart`, state: { available: true, enabled: true, blocked: false } });
+  const traySession = JSON.stringify((await status(page)).sessionId);
+  result.tray.refused = {
+    otherSession: await settle(page, `window.passwordManager.setDesktopSettings({ closeToTray: true, trayNotice: true, autostart: false }, "another-session")`),
+    invalid: await settle(page, `window.passwordManager.setDesktopSettings({ closeToTray: "yes", trayNotice: true, autostart: false }, ${traySession})`)
+  };
+  assert.ok(result.tray.refused.otherSession.error, "another session cannot change them");
+  assert.deepEqual(result.tray.refused.invalid, { error: "タスクトレイと起動の設定が正しくありません" });
+  assert.equal((await page.evaluate(`window.passwordManager.setDesktopSettings({ closeToTray: true, trayNotice: true, autostart: false }, ${traySession})`)).autostart.enabled, false);
+  assert.throws(() => statSync(autostartFile), "turning it off removes the entry");
+  // The idle limit counts on while the window is in the tray, and bringing it back is not activity:
+  // with one minute, a window hidden for 35 seconds and then shown still locks a minute after the last use.
+  await page.evaluate(`window.passwordManager.setAutoLock({ autoLockMinutes: 1 }, ${traySession})`);
+  const lastUse = Date.now();
+  mark = events.length;
+  await toTray("the window in the tray for the idle limit");
+  await sleep(35000);
+  sendOsMessage(trayWindow, TRAY_DOUBLE_CLICK);
+  await until("the window back before the limit", backFromTray);
+  const shownUnlocked = (await status(page)).isUnlocked;
+  // The expiry is found by the watchdog, which reports it through the tray's state.
+  await until("the idle lock", () => events.slice(mark).includes("tray-state locked"), 45000);
+  result.tray.idle = { shownUnlocked, lockedAfterSeconds: Math.round((Date.now() - lastUse) / 1000), reason: (await status(page)).lockReason };
+  assert.equal(result.tray.idle.shownUnlocked, true);
+  assert.equal(result.tray.idle.reason, "idle");
+  assert.ok(result.tray.idle.lockedAfterSeconds >= 58 && result.tray.idle.lockedAfterSeconds <= 66, `locked ${result.tray.idle.lockedAfterSeconds} seconds after the last use`);
+  await until("the lock screen after the idle limit", () => lockScreenShown(page));
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("unlocked again", async () => (await status(page)).isUnlocked);
+  await page.evaluate(`window.passwordManager.setAutoLock({ autoLockMinutes: 15 }, ${JSON.stringify((await status(page)).sessionId)})`);
+  await until("the list again", () => page.evaluate(`!!document.querySelector('button[data-entry-id="${carried.id}"]')`));
+
   // A second launch on the same folder exits before it opens the vault.
   const second = spawnSync(exe, [], { env: { ...process.env, CIPHER_VAULT_DATA_DIR: data }, encoding: "utf8", timeout: 20000 });
   result.secondLaunch = { exitCode: second.status, reported: second.stdout.includes("e2e-event already-running") };
@@ -755,7 +907,7 @@ try {
   assert.ok(result.ungrantedCommand.error, "a command no capability grants must be refused");
   // The window has no native frame: the screen's title bar maximizes and restores it through the
   // window operations its capability grants, while every other window command stays refused.
-  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll(".window-control")].map((node) => node.getAttribute("aria-label"))`), ["最小化", "最大化", "閉じる"]);
+  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll(".window-control")].map((node) => node.getAttribute("aria-label"))`), ["最小化", "最大化", "タスクトレイに格納"]);
   await page.evaluate("window.passwordManager.toggleMaximizeWindow()");
   await until("the maximized window", () => page.evaluate("window.passwordManager.isWindowMaximized()"));
   await until("the restore button", () => page.evaluate(`!!document.querySelector('.window-control[aria-label="元に戻す"]')`));
@@ -788,15 +940,56 @@ try {
   assert.equal(result.outsideBlockedByPolicy, true);
   result.console = messages.filter((message) => !message.startsWith("verbose:"));
 
-  // ---- Closing the window locks the vault, clears this app's copy and exits.
+  // ---- With the tray turned off, closing the window locks the vault, clears this app's copy and exits.
+  await menu(page, "ツール", "設定…");
+  await until("the tray settings read", () => page.evaluate(`[...document.querySelectorAll(".settings-dialog input[type=checkbox]")].length === 4 && !document.querySelector(".settings-inline-check input").disabled`));
+  await click(page, ".settings-inline-check input");
+  await click(page, '.settings-dialog button[type="submit"]');
+  await until("the close button that quits", () => page.evaluate(`!document.querySelector("dialog[open]") && document.querySelector(".window-control--close").getAttribute("aria-label") === "閉じる"`));
+  assert.equal(JSON.parse(readFileSync(prefsFile, "utf8")).closeToTray, false);
   assert.deepEqual(await copy(), { value: null });
   mark = events.length;
   // The window has no native frame, so it closes through the title bar's own button.
   await page.evaluate(`document.querySelector(".window-control--close").click()`).catch(() => undefined);
   await until("the app to exit", () => child.exitCode !== null);
-  const exitReports = [...new Set(events.slice(mark).filter((event) => event !== "renderer-gone"))];
+  const exitReports = [...new Set(events.slice(mark).filter((event) => event !== "renderer-gone" && !event.startsWith("tray-state ")))];
   result.exit = { exitCode: child.exitCode, reports: exitReports };
-  assert.deepEqual(result.exit, { exitCode: 0, reports: ["vault-locked window-closed", "clipboard-clear", "exit-complete"] });
+  assert.deepEqual(result.exit, { exitCode: 0, reports: ["vault-locked window-closed", "clipboard-clear", "tray-removed", "exit-complete"] });
+
+  // ---- Shorter runs on the same folder, each ending the app another way.
+  // A start at sign-in waits in the tray, locked, and the tray's "アプリを終了" ends it.
+  result.signIn = await briefRun(PORT + 1, ["--autostart"], async (runPage, run) => {
+    const state = { started: run.events.includes("started-in-tray"), shown: windowShown(run.child.pid),
+      visibility: await runPage.evaluate("document.visibilityState"), unlocked: (await status(runPage)).isUnlocked };
+    writeFileSync(trayFile, "quit");
+    return state;
+  });
+  assert.deepEqual(result.signIn, { started: true, shown: false, visibility: "hidden", unlocked: false, exitCode: 0,
+    reports: ["tray-command quit", "quit-requested tray", "vault-locked window-closed", "tray-removed", "exit-complete"] });
+  // Windows ending the session (sign-out, shutdown, restart) ends an app kept in the tray, locked and cleared.
+  result.endSession = await briefRun(PORT + 2, [], async (runPage, run) => {
+    await submitPassword(runPage, NEW_PASSWORD, false);
+    await until("the unlocked screen", async () => (await status(runPage)).isUnlocked);
+    const session = JSON.stringify((await status(runPage)).sessionId);
+    // The main run turned the tray off; it goes back on, this time without the notice.
+    await runPage.evaluate(`window.passwordManager.setDesktopSettings({ closeToTray: true, trayNotice: false, autostart: false }, ${session})`);
+    assert.deepEqual(await settle(runPage, `window.passwordManager.copyText("synthetic-clipboard-value", ${session})`), { value: null });
+    await click(runPage, ".window-control--close");
+    await until("the window in the tray", () => run.events.includes("window-hidden"));
+    await sleep(300);
+    assert.equal(run.events.includes("tray-notice"), false, "no notice when it is turned off");
+    sendOsMessage(run.events.find((event) => event.startsWith("os-window ")).split(" ")[1], [WM_ENDSESSION, 1]);
+    return {};
+  });
+  assert.deepEqual(result.endSession, { exitCode: 0, reports: ["vault-locked window-closed", "clipboard-clear", "quit-requested end-session", "tray-removed", "exit-complete"] });
+  // The ツール menu's "アプリを終了" ends it from the screen.
+  result.quitFromScreen = await briefRun(PORT + 3, [], async (runPage) => {
+    await submitPassword(runPage, NEW_PASSWORD, false);
+    await until("the unlocked screen", async () => (await status(runPage)).isUnlocked);
+    await menu(runPage, "ツール", "アプリを終了").catch(() => undefined);
+    return {};
+  });
+  assert.deepEqual(result.quitFromScreen, { exitCode: 0, reports: ["quit-requested screen", "vault-locked window-closed", "tray-removed", "exit-complete"] });
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
   if (page) await screenshot(page, screenshotDirectory, "tauri-shell-failure").catch(() => undefined);

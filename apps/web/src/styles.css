@@ -65,6 +65,9 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 #root { height: 100dvh; display: flex; flex-direction: column; }
+/* Set while the window is in the tray and until the page has read the vault's state on the way back
+   (apps/desktop/src/main.rs, App.tsx), so the last frame never shows an entry. Dialogs are inside too. */
+:root[data-concealed] body > * { visibility: hidden; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
@@ -616,7 +619,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .entry-favorite { display: inline-flex; flex-shrink: 0; color: var(--warning); }
 .entry-favorite svg { width: 12px; height: 12px; }
 
-.settings-dialog { --tool-label: 96px; height: min(430px, calc(100vh - 48px)); }
+.settings-dialog { --tool-label: 96px; height: min(600px, calc(100vh - 48px)); }
 .settings-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .settings-field {
   display: grid; grid-template-columns: var(--tool-label) minmax(0, 1fr); align-items: center; gap: 8px;
@@ -646,6 +649,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .shortcut-recorder:focus-visible { outline: none; border-color: var(--accent); }
 .shortcut-recorder--recording { border-color: var(--accent); color: var(--accent); font-family: var(--font-ui); font-size: 12px; }
 .settings-check { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px 0 calc(var(--tool-label) + 20px); font-size: 12px; color: var(--text); border-bottom: 1px solid var(--border-subtle); }
+.settings-inline-check { display: flex; align-items: center; gap: 8px; min-height: 36px; color: var(--text); }
 
 /* =============================
    COMPACT VIEW

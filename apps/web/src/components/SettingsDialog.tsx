@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type GlobalShortcutState } from "@password-manager/shared/types";
-import { fetchVaultStatus, getGlobalShortcut, setAutoLock, setGlobalShortcut } from "../lib/api";
+import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type DesktopSettingsState, type GlobalShortcutState } from "@password-manager/shared/types";
+import { fetchVaultStatus, getDesktopSettings, getGlobalShortcut, setAutoLock, setDesktopSettings, setGlobalShortcut } from "../lib/api";
 import { showModalDialog } from "../lib/modal";
 import { globalShortcutOf } from "../lib/shortcuts";
 import { CloseIcon } from "./Icons";
@@ -17,13 +17,16 @@ type SettingsDialogProps = {
   autoLockMinutes: AutoLockMinutes | undefined;
   onClose: () => void;
   onSaved: (message: string) => void;
+  /** The saved tray settings, so the title bar names what its close button does. */
+  onDesktopSettings: (settings: DesktopSettingsState) => void;
 };
 
 /**
  * The app's settings: the auto-lock time, saved beside the vault so it applies before unlocking too,
- * and the call-up shortcut, which works while other apps are in use (apps/desktop/src/global_hotkey.rs).
+ * the call-up shortcut, which works while other apps are in use (apps/desktop/src/global_hotkey.rs), and
+ * the tray and the start at sign-in (apps/desktop/src/tray.rs, autostart.rs).
  */
-export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved }: SettingsDialogProps) {
+export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesktopSettings }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const current = autoLockMinutes === undefined ? "" : autoLockMinutes === null ? OFF : String(autoLockMinutes);
   const [choice, setChoice] = useState(current);
@@ -33,6 +36,11 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved }: Sett
   const [recording, setRecording] = useState(false);
   const [keyProblem, setKeyProblem] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
+  const [desktop, setDesktop] = useState<DesktopSettingsState | null>(null);
+  const [desktopLoadFailed, setDesktopLoadFailed] = useState(false);
+  const [closeToTray, setCloseToTray] = useState(true);
+  const [trayNotice, setTrayNotice] = useState(true);
+  const [autostart, setAutostart] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   // Each opening reads the key again; an answer for an earlier opening is dropped.
@@ -43,7 +51,12 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved }: Sett
     if (!dialog) return;
     if (open && !dialog.open) {
       setChoice(current); setError(""); setKeyProblem(""); setRecording(false); setHotkey(null); setLoadFailed(false);
+      setDesktop(null); setDesktopLoadFailed(false);
       const reading = ++opening.current;
+      void getDesktopSettings().then((state) => {
+        if (reading !== opening.current) return;
+        setDesktop(state); setCloseToTray(state.closeToTray); setTrayNotice(state.trayNotice); setAutostart(state.autostart.enabled);
+      }, () => { if (reading === opening.current) setDesktopLoadFailed(true); });
       void getGlobalShortcut().then((state) => {
         if (reading !== opening.current) return;
         setHotkey(state); setShortcut(state.shortcut); setSummonCompact(state.summonCompact);
@@ -54,29 +67,48 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved }: Sett
 
   const autoLockChanged = Boolean(choice) && choice !== current;
   const hotkeyChanged = hotkey !== null && (shortcut !== hotkey.shortcut || summonCompact !== hotkey.summonCompact);
+  const desktopChanged = desktop !== null &&
+    (closeToTray !== desktop.closeToTray || trayNotice !== desktop.trayNotice || autostart !== desktop.autostart.enabled);
+  const changed = autoLockChanged || hotkeyChanged || desktopChanged;
 
   async function save() {
-    if (!autoLockChanged && !hotkeyChanged) return;
+    if (!changed) return;
     setSaving(true); setError("");
     const messages: string[] = [];
+    // What has been saved so far, and what is being saved, so a failure can say which part took effect.
+    const saved: string[] = [];
+    let part = "自動ロックの時間";
     try {
       if (autoLockChanged) {
         const minutes = choice === OFF ? null : Number(choice) as Exclude<AutoLockMinutes, null>;
         await setAutoLock({ autoLockMinutes: minutes });
         await fetchVaultStatus().catch(() => undefined);
         messages.push(minutes === null ? "時間による自動ロックを無効にしました" : `${autoLockText(minutes)}操作がないとロックします`);
+        saved.push(part);
       }
       if (hotkeyChanged) {
-        const saved = await setGlobalShortcut({ shortcut, summonCompact });
-        setHotkey(saved);
-        messages.push(saved.shortcut ? `${saved.shortcut}で呼び出せます` : "呼び出しキーを「なし」にしました");
+        part = "呼び出しキー";
+        const state = await setGlobalShortcut({ shortcut, summonCompact });
+        setHotkey(state);
+        messages.push(state.shortcut ? `${state.shortcut}で呼び出せます` : "呼び出しキーを「なし」にしました");
+        saved.push(part);
+      }
+      if (desktopChanged) {
+        part = "タスクトレイと起動の設定";
+        const state = await setDesktopSettings({ closeToTray, trayNotice, autostart });
+        setDesktop(state); onDesktopSettings(state);
+        messages.push(state.closeToTray ? "ウィンドウを閉じるとタスクトレイに格納します" : "ウィンドウを閉じるとアプリを終了します");
+        if (autostart !== desktop.autostart.enabled) messages.push(state.autostart.enabled ? "サインイン時に起動します" : "サインイン時には起動しません");
+        saved.push(part);
       }
       dialogRef.current?.close();
       onSaved(messages.join("。"));
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "設定を保存できませんでした";
-      // The auto-lock time may already be saved when the key is not; say which part took effect.
-      setError(messages.length ? `自動ロックの時間は保存しました（${messages[0]}）。呼び出しキーは保存できませんでした。${message}。` : message);
+      // An earlier part may already be saved when a later one is not; say which parts took effect.
+      // The reason ends the sentence, with one 。 even if it brings its own.
+      const sentence = message.endsWith("。") ? message : `${message}。`;
+      setError(saved.length ? `${saved.join("と")}は保存しましたが、${part}は保存できませんでした。${sentence}` : message);
     } finally { setSaving(false); }
   }
 
@@ -140,11 +172,38 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved }: Sett
       {hotkey && hotkey.shortcut && !hotkey.registered && shortcut === hotkey.shortcut && <p className="settings-warning" role="alert">
         {hotkey.error ?? "呼び出しキーを登録できませんでした"}。別のキーを選んでください。
       </p>}
+      <div className="settings-field settings-field--section">
+        <span className="settings-label">タスクトレイ</span>
+        <label className="settings-inline-check">
+          <input type="checkbox" checked={closeToTray} disabled={saving || desktop === null} onChange={(event) => setCloseToTray(event.target.checked)}
+            aria-describedby="settings-tray-note" />
+          {desktop === null && desktopLoadFailed ? "読み込めませんでした" : "ウィンドウを閉じるときはタスクトレイに格納する"}
+        </label>
+      </div>
+      <label className="settings-check">
+        <input type="checkbox" checked={trayNotice} disabled={saving || desktop === null || !closeToTray} onChange={(event) => setTrayNotice(event.target.checked)} />
+        格納したことを通知する（起動してから最初の1回だけ）
+      </label>
+      <label className="settings-check">
+        <input type="checkbox" checked={autostart} disabled={saving || desktop === null || !desktop.autostart.available}
+          onChange={(event) => setAutostart(event.target.checked)} aria-describedby="settings-autostart-note" />
+        Windowsへのサインイン時に起動する
+      </label>
+      <p className="vault-tool-note" id="settings-tray-note">
+        格納中も自動ロックは働きます。完全に終了するには、タスクトレイのアイコンを右クリックするか、「ツール」メニューを開いて、「アプリを終了」を選びます。
+      </p>
+      <p className="vault-tool-note" id="settings-autostart-note">
+        {desktop && !desktop.autostart.available ? "試験用のデータフォルダを使っているため、サインイン時の起動は設定できません。" :
+          "サインイン時は保管庫をロックしたままタスクトレイで起動し、ウィンドウは開きません。"}
+      </p>
+      {desktop?.autostart.blocked && autostart && <p className="settings-warning" role="alert">
+        Windowsの設定（スタートアップアプリ）で無効になっているため、サインインしても起動しません。
+      </p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       </div>
       <footer className="dialog-footer">
         <button className="btn" type="button" disabled={saving} onClick={() => dialogRef.current?.close()}>キャンセル</button>
-        <button className="btn btn--primary" type="submit" disabled={saving || recording || (!autoLockChanged && !hotkeyChanged)}>{saving ? "保存しています…" : "保存"}</button>
+        <button className="btn btn--primary" type="submit" disabled={saving || recording || !changed}>{saving ? "保存しています…" : "保存"}</button>
       </footer>
     </form>
   </dialog>;

@@ -43,6 +43,9 @@ type AppMenuProps = {
   onAlwaysOnTopChange: (onTop: boolean) => void;
   onOpenSettings: () => void;
   onMaintenance: (operation: VaultMaintenanceOperation) => void;
+  /** Whether the close button puts the window in the tray instead of quitting. */
+  closeToTray: boolean;
+  onQuit: () => Promise<void>;
 };
 
 export function AppMenu(props: AppMenuProps) {
@@ -69,6 +72,7 @@ export function AppMenu(props: AppMenuProps) {
   // The same rules as the shortcuts: an entry that is open, not being edited.
   const selectedDisabled = disabled || props.isLoading || props.isFormOpen || props.isEditingEntry;
   const sidebarLabel = props.isSidebarCollapsed ? "一覧を広げる" : "一覧をアイコンだけにする";
+  const closeLabel = props.closeToTray ? "タスクトレイに格納" : "閉じる";
 
   useEffect(() => {
     if (!opened) return;
@@ -164,7 +168,10 @@ export function AppMenu(props: AppMenuProps) {
               { label: "バックアップ", disabled: toolsDisabled, action: () => openTool("backup") },
               "separator",
               { label: "マスターパスワードを変更…", disabled: toolsDisabled, action: () => props.onMaintenance("rekey") },
-              { label: "保管庫を空にする…", disabled: toolsDisabled, action: () => props.onMaintenance("reset") }
+              { label: "保管庫を空にする…", disabled: toolsDisabled, action: () => props.onMaintenance("reset") },
+              "separator",
+              // Quitting also works while the tray keeps the app; it waits only for a save in progress.
+              { label: "アプリを終了", disabled: props.isBusy, action: props.onQuit }
             ])}
             <button type="button" className="app-menu-trigger" ref={helpRef} aria-label="バージョンと更新" data-tooltip="バージョンと更新"
               onClick={() => { setOpened(null); openInfo(); }}><HelpIcon /></button>
@@ -180,7 +187,7 @@ export function AppMenu(props: AppMenuProps) {
               onClick={() => { void windowControls.minimize().catch(() => undefined); }}><MinimizeIcon /></button>
             {!props.isCompact && <button type="button" className="window-control" aria-label={isMaximized ? "元に戻す" : "最大化"} data-tooltip={isMaximized ? "元に戻す" : "最大化"}
               onClick={() => { void windowControls.toggleMaximize().catch(() => undefined); }}>{isMaximized ? <RestoreIcon /> : <MaximizeIcon />}</button>}
-            <button type="button" className="window-control window-control--close" aria-label="閉じる" data-tooltip="閉じる"
+            <button type="button" className="window-control window-control--close" aria-label={closeLabel} data-tooltip={closeLabel}
               onClick={() => { void windowControls.close().catch(() => undefined); }}><WindowCloseIcon /></button>
           </div>
         </div>

@@ -1,5 +1,5 @@
 import type {
-  AutoLockPayload, BackupExportPayload, GlobalShortcutPayload, BackupRestorePayload, BackupFile, EntriesGroupPayload, EntryIcon, SecurityAudit,
+  AutoLockPayload, BackupExportPayload, DesktopSettingsPayload, GlobalShortcutPayload, BackupRestorePayload, BackupFile, EntriesGroupPayload, EntryIcon, SecurityAudit,
   PasswordGenerationOptions, PasswordGenerationResult, PasswordManagerDesktopApi,
   VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload,
   VaultSetupPayload, VaultStatus, VaultUnlockPayload, VaultMaintenancePayload
@@ -28,6 +28,9 @@ async function readStatus() {
 
 export function fetchVaultStatus() { return session.readStatus(readStatus); }
 
+/** Shows the lock screen without asking the desktop, for when the state cannot be read. */
+export function lockViewLocally() { session.lockLocally(); }
+
 export function runVaultMaintenance(payload: VaultMaintenancePayload) {
   return session.maintain((id) => desktop().runVaultMaintenance(payload, id), readStatus);
 }
@@ -41,15 +44,22 @@ export async function cancelVaultMaintenance(sourceSessionId: string) {
 export function observeVaultStatus(listener: (state: VaultStatus) => void) {
   let alive = true;
   let reading = false;
+  // Set when the desktop announced a change during a read, so it is read once more afterwards.
+  let again = false;
   const unsubscribe = session.subscribe(listener);
-  const desktopUnsubscribe = window.passwordManager?.onVaultState((state) => { session.observe(state); });
-  const poll = async () => {
-    if (reading || !alive) return;
+  const poll = async (announced = false) => {
+    // A window in the tray is not drawn, so it reads only when the desktop announces a lock or an
+    // unlock (onVaultState), and when the visibility changes as it comes back.
+    if (!alive || (!announced && document.visibilityState === "hidden")) return;
+    // One read at a time, so an older answer never lands after a newer one.
+    if (reading) { again ||= announced; return; }
     reading = true;
     try { await fetchVaultStatus(); }
     catch (error) { if (alive && !(error instanceof VaultSessionChangedError)) session.lockLocally(); }
     finally { reading = false; }
+    if (again) { again = false; void poll(true); }
   };
+  const desktopUnsubscribe = window.passwordManager?.onVaultState(() => { void poll(true); });
   void poll();
   // Polling/status reads never count as activity. Desktop events give immediate updates.
   const timer = window.setInterval(() => { void poll(); }, 1000);
@@ -122,6 +132,17 @@ export function getGlobalShortcut() {
 }
 export function setGlobalShortcut(payload: GlobalShortcutPayload) {
   return run((id) => desktop().setGlobalShortcut(payload, id));
+}
+/** Reading needs no session either: the tray and sign-in settings hold no entry data. */
+export function getDesktopSettings() {
+  return desktop().getDesktopSettings();
+}
+export function setDesktopSettings(payload: DesktopSettingsPayload) {
+  return run((id) => desktop().setDesktopSettings(payload, id));
+}
+/** Quits the app completely. Like closing the window, it needs no session. */
+export function quitApp() {
+  return desktop().quitApp();
 }
 export function generatePassword(options: PasswordGenerationOptions = {}) {
   return run((id) => desktop().generatePassword(options, id));

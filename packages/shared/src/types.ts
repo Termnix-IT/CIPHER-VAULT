@@ -99,6 +99,13 @@ export type AutoLockPayload = { autoLockMinutes: AutoLockMinutes };
 export type GlobalShortcutPayload = { shortcut: string | null; summonCompact: boolean };
 /** registered is false when Windows refused the saved shortcut, for example because another app holds it. */
 export type GlobalShortcutState = GlobalShortcutPayload & { registered: boolean; error: string | null };
+/** The tray and sign-in start. autostart is the requested state of the Windows sign-in entry. */
+export type DesktopSettingsPayload = { closeToTray: boolean; trayNotice: boolean; autostart: boolean };
+/**
+ * available is false on a test or development folder, where the app may not register itself.
+ * blocked is true when the user turned the entry off in Windows (Task Manager or Settings).
+ */
+export type DesktopSettingsState = Omit<DesktopSettingsPayload, "autostart"> & { autostart: { available: boolean; enabled: boolean; blocked: boolean } };
 
 export type VaultStatus = VaultSessionState & {
   isConfigured: boolean;
@@ -156,7 +163,8 @@ export type PasswordManagerDesktopApi = {
   openReleasePage: () => Promise<void>;
   onUpdateState: (listener: (state: AppUpdateState) => void) => () => void;
   fetchVaultStatus: () => Promise<VaultStatus>;
-  onVaultState: (listener: (state: VaultStatus) => void) => () => void;
+  /** Called when the desktop announces a lock or an unlock; the screen then reads the status. */
+  onVaultState: (listener: () => void) => () => void;
   recordVaultActivity: (sessionId: string) => Promise<VaultStatus>;
   setupVault: (payload: VaultSetupPayload, sessionId: string) => Promise<VaultStatus>;
   unlockVault: (payload: VaultUnlockPayload, sessionId: string) => Promise<VaultStatus>;
@@ -175,6 +183,10 @@ export type PasswordManagerDesktopApi = {
   setAutoLock: (payload: AutoLockPayload, sessionId: string) => Promise<VaultStatus>;
   getGlobalShortcut: () => Promise<GlobalShortcutState>;
   setGlobalShortcut: (payload: GlobalShortcutPayload, sessionId: string) => Promise<GlobalShortcutState>;
+  getDesktopSettings: () => Promise<DesktopSettingsState>;
+  setDesktopSettings: (payload: DesktopSettingsPayload, sessionId: string) => Promise<DesktopSettingsState>;
+  /** Quits the app completely, unlike closing the window while the tray setting is on. */
+  quitApp: () => Promise<void>;
   generatePassword: (options: PasswordGenerationOptions, sessionId: string) => Promise<PasswordGenerationResult>;
   copyText: (value: string, sessionId: string) => Promise<void>;
   minimizeWindow: () => Promise<void>;

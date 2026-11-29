@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLIPBOARD_CLEAR_AFTER_MS } from "@password-manager/shared";
 import type { EntryIcon, VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload, VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
 import {
-  copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, generatePassword, setEntryIcon, setEntryFavorite, recordEntryUse, openEntryUrl,
-  lockVault, observeVaultStatus, recordVaultActivity, setEntriesGroup, setupVault, unlockVault, updateEntry, windowControls
+  copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, fetchVaultStatus, generatePassword, getDesktopSettings, setEntryIcon, setEntryFavorite,
+  recordEntryUse, openEntryUrl, lockVault, lockViewLocally, observeVaultStatus, quitApp, recordVaultActivity, setEntriesGroup, setupVault, unlockVault,
+  updateEntry, windowControls
 } from "./lib/api";
 import { LockScreen } from "./pages/LockScreen";
 import { VaultDashboard, type CopyNotice } from "./pages/VaultDashboard";
@@ -57,6 +58,15 @@ export function App() {
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Whether the close button puts the window in the tray; the title bar names what it does.
+  const [closeToTray, setCloseToTray] = useState(false);
+  // Counts the returns from the tray; each one draws the page again once the state has been read.
+  const [revealCount, setRevealCount] = useState(0);
+  // Resolved once the page is drawn again after a return; the summons and the settings wait for it.
+  const revealed = useRef<Promise<void>>(Promise.resolve());
+  // Each trip to the tray counts here, so a return that finishes after the next trip changes nothing.
+  const concealment = useRef(0);
+  const pendingReveal = useRef<{ concealment: number; done: () => void } | null>(null);
   // The entry the compact view shows in full; its list highlights an entry without opening it.
   const [compactDetailId, setCompactDetailId] = useState<string | null>(null);
   // The vault refuses a second write while one runs, so the screen's writes wait for each other.
@@ -102,22 +112,40 @@ export function App() {
       timer = undefined;
       if (!pending) return;
       pending = false;
+      // Input just before the window went to the tray would otherwise count when it is hidden.
+      if (document.documentElement.hasAttribute("data-concealed")) return;
       lastSent = performance.now();
       // Only a trusted input event schedules this call; polling never renews a session.
       void recordVaultActivity().catch(() => undefined);
     };
+    // Where the pointer was at the last mousemove. A window that comes back from the tray or gets the
+    // focus gets a mousemove from a pointer at rest, whose movement counts from wherever the pointer was
+    // before, so the first one afterwards only marks where the pointer is.
+    let pointer: { x: number; y: number } | null = null;
+    const forgetPointer = () => { pointer = null; };
     const activity = (event: Event) => {
       if (!event.isTrusted) return;
       // A pointer passing over a window kept on top, or a wheel turned over it, is not someone using the app.
       if ((event.type === "mousemove" || event.type === "wheel") && !document.hasFocus()) return;
+      // Nothing done to a page still hidden (data-concealed) is someone's use of it.
+      if (document.documentElement.hasAttribute("data-concealed")) return;
+      if (event.type === "mousemove") {
+        const { screenX: x, screenY: y } = event as MouseEvent;
+        const moved = pointer !== null && (pointer.x !== x || pointer.y !== y);
+        pointer = { x, y };
+        if (!moved) return;
+      }
       pending = true;
       if (timer === undefined) timer = window.setTimeout(sendActivity, Math.max(0, 1000 - (performance.now() - lastSent)));
     };
     const events = ["pointerdown", "keydown", "mousemove", "wheel"];
     for (const event of events) window.addEventListener(event, activity, { capture: true, passive: true });
+    const resets = ["focus", "blur", "cipher-vault-concealed", "cipher-vault-shown"];
+    for (const event of resets) window.addEventListener(event, forgetPointer);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
       for (const event of events) window.removeEventListener(event, activity, true);
+      for (const event of resets) window.removeEventListener(event, forgetPointer);
     };
   }, [vaultStatus?.sessionId, vaultStatus?.isUnlocked]);
 
@@ -487,10 +515,76 @@ export function App() {
     })();
   };
   useEffect(() => {
-    const listener = (event: Event) => summon.current((event as CustomEvent<{ compact?: unknown }>).detail?.compact === true);
+    // The page may still be hidden until the state has been read after a return from the tray.
+    const listener = (event: Event) => {
+      const compact = (event as CustomEvent<{ compact?: unknown }>).detail?.compact === true;
+      void revealed.current.then(() => summon.current(compact));
+    };
     window.addEventListener("cipher-vault-summon", listener);
     return () => window.removeEventListener("cipher-vault-summon", listener);
   }, []);
+
+  // Going to the tray hides the page at once (data-concealed, set by apps/desktop/src/main.rs), so an
+  // entry is never the first thing drawn on the way back. Back from the tray, the page reads the
+  // vault's state first: a lock that happened meanwhile, or one due now, replaces the entry with the
+  // lock screen before the page is drawn again. Reading the state is not activity.
+  useEffect(() => {
+    const concealed = () => { concealment.current++; };
+    const shown = () => {
+      const trip = concealment.current;
+      // A return still reading is replaced; whatever waited for it goes on.
+      pendingReveal.current?.done();
+      let done = () => undefined as void;
+      revealed.current = new Promise<void>((resolve) => { done = resolve; });
+      const reveal = { concealment: trip, done };
+      pendingReveal.current = reveal;
+      void (async () => {
+        try { await fetchVaultStatus(); }
+        catch (error) { if (!(error instanceof VaultSessionChangedError)) lockViewLocally(); }
+        if (pendingReveal.current === reveal) setRevealCount((count) => count + 1);
+      })();
+    };
+    window.addEventListener("cipher-vault-concealed", concealed);
+    window.addEventListener("cipher-vault-shown", shown);
+    return () => {
+      window.removeEventListener("cipher-vault-concealed", concealed);
+      window.removeEventListener("cipher-vault-shown", shown);
+    };
+  }, []);
+  // After React has put the read state on the page and before it is painted. A return that the
+  // window has gone back to the tray since stays concealed.
+  useLayoutEffect(() => {
+    const reveal = pendingReveal.current;
+    if (!revealCount || !reveal) return;
+    pendingReveal.current = null;
+    if (reveal.concealment === concealment.current) document.documentElement.removeAttribute("data-concealed");
+    reveal.done();
+  }, [revealCount]);
+
+  // The tray's "設定". The settings open only while the vault is open, as from the ツール menu, so the
+  // lock screen stays in front of them; the desktop has already shown the window.
+  const openSettingsFromTray = useRef<() => void>(() => undefined);
+  openSettingsFromTray.current = () => {
+    if (!statusRef.current?.isUnlocked || maintenanceRequired || document.querySelector("dialog[open], .app-menu-popup, .icon-picker")) return;
+    if (hasUnsavedChanges || isCreatingEntry || isUpdatingEntry || isDeletingEntry) { showNotice("編集を終えてから設定を開いてください"); return; }
+    setSettingsOpen(true);
+  };
+  useEffect(() => {
+    const listener = () => { void revealed.current.then(() => openSettingsFromTray.current()); };
+    window.addEventListener("cipher-vault-open-settings", listener);
+    return () => window.removeEventListener("cipher-vault-open-settings", listener);
+  }, []);
+
+  useEffect(() => {
+    void getDesktopSettings().then((settings) => setCloseToTray(settings.closeToTray), () => undefined);
+  }, []);
+
+  /** "アプリを終了" quits even with the tray on; only unsaved input is asked about. */
+  async function handleQuit() {
+    if (hasUnsavedChanges && !await askDiscard("破棄して終了", "アプリを終了します")) return;
+    try { await quitApp(); }
+    catch (error) { setErrorMessage(error instanceof Error ? error.message : "アプリを終了できませんでした"); }
+  }
 
   async function handleOpenMaintenance(operation: VaultMaintenanceOperation) {
     if (!statusRef.current?.isUnlocked || isCreatingEntry || isUpdatingEntry || isDeletingEntry || isLoadingEntryDetail || isGeneratingPassword) return;
@@ -532,6 +626,8 @@ export function App() {
     onAlwaysOnTopChange={(onTop) => { void handleAlwaysOnTopChange(onTop); }}
     onOpenSettings={() => setSettingsOpen(true)}
     onMaintenance={handleOpenMaintenance}
+    closeToTray={closeToTray}
+    onQuit={handleQuit}
   />;
 
   if (vaultStatus === null) {
@@ -619,7 +715,8 @@ export function App() {
           onSubmit={handleVaultSubmit}
         />
       )}
-      <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onSaved={showNotice} />
+      <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onSaved={showNotice}
+        onDesktopSettings={(settings) => setCloseToTray(settings.closeToTray)} />
       <ConfirmHost />
       <VaultMaintenance status={vaultStatus} requested={maintenanceRequest} opened={maintenanceOpened || maintenanceRequired} onClose={() => setMaintenanceOpened(false)} />
       {unlockVeil && <div className="unlock-veil" aria-hidden="true"

@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(feature = "e2e"), windows_subsystem = "windows")]
 
+mod autostart;
 mod backup_download;
 mod clipboard;
 mod data_directory;
@@ -17,6 +18,7 @@ mod external_url;
 mod global_hotkey;
 mod os_events;
 mod single_instance;
+mod tray;
 mod updates;
 #[cfg_attr(feature = "e2e", allow(dead_code))]
 mod webview_hardening;
@@ -32,8 +34,9 @@ use global_hotkey::{Hotkey, HotkeyError, HotkeyListener};
 use os_events::{OsEvent, PowerGuard};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use tray::{Tray, TrayCommand};
 use std::time::{Duration, Instant};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -49,28 +52,128 @@ type WindowSettings = Arc<Mutex<WindowPreferences>>;
 const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
 /// How long quitting waits for a switch to stop, as the Electron app waits before it exits.
 const QUIT_WAIT: Duration = Duration::from_millis(1500);
+/// How long the exit retries clearing a copy while another app holds the clipboard open.
+const CLEAR_WAIT: Duration = Duration::from_millis(1000);
+/// How long a window in the tray may stay hidden without an icon to bring it back.
+const TRAY_MISSING_WAIT: Duration = Duration::from_secs(10);
 const QUITTING: &str = "アプリを終了しています";
 
-/// What the Electron main process kept around the services: the clipboard, the OS state and quitting.
+/// Tells the screen that the vault's state changed, so it reads the state at once instead of at its
+/// next poll. A hidden window polls slowly or not at all, and must not keep an entry after a lock.
+const STATE_CHANGED: &str = "window.dispatchEvent(new Event('cipher-vault-state'))";
+
+/// What the Electron main process kept around the services: the clipboard, the OS state and quitting,
+/// and now the tray icon, which outlives the window while the app stays in the tray.
 struct Desktop {
     vault: Shared,
     clipboard: ExpiringClipboard,
     power: PowerGuard,
     quitting: AtomicBool,
+    /// The state last shown by the tray icon and announced to the screen.
+    reported_unlocked: AtomicBool,
+    /// Whether this run has said that the window went to the tray.
+    tray_noticed: AtomicBool,
+    tray: Mutex<Option<Tray>>,
+    app: OnceLock<AppHandle>,
+    /// Whether the window is hidden in the tray (or was started there at sign-in).
+    hidden: AtomicBool,
+    /// Since when the tray has had no icon while the window is hidden.
+    tray_missing_since: Mutex<Option<Instant>>,
 }
 
 impl Desktop {
+    fn new(vault: Shared) -> Self {
+        Self {
+            vault,
+            clipboard: ExpiringClipboard::new(clipboard_port()),
+            power: PowerGuard::default(),
+            quitting: AtomicBool::new(false),
+            reported_unlocked: AtomicBool::new(false),
+            tray_noticed: AtomicBool::new(false),
+            tray: Mutex::new(None),
+            app: OnceLock::new(),
+            hidden: AtomicBool::new(false),
+            tray_missing_since: Mutex::new(None),
+        }
+    }
+
     /// Lock first: the key must be gone even if the clipboard is busy. The report comes before the
     /// lock, so the watchdog's clearing can never be reported ahead of it.
     fn lock_and_clear(&self, reason: LockReason) {
         trace(&format!("vault-locked {}", reason.as_str()));
         self.vault.lock_for(reason);
         self.clipboard.clear_owned();
+        self.report_state();
     }
 
     fn handle_os_event(&self, event: OsEvent) {
         self.power.observe(event);
         self.lock_and_clear(event.lock_reason());
+        // Windows is signing out, shutting down or restarting, or an installer asked the app to
+        // close: the tray must not keep the app running, so it quits as "アプリを終了" does.
+        if event == OsEvent::EndSession {
+            self.request_exit("end-session");
+        }
+    }
+
+    /// Quits the app completely: Tauri ends the event loop, and the exit steps in `quit` run.
+    fn request_exit(&self, source: &str) {
+        trace(&format!("quit-requested {source}"));
+        // From here on, closing the window quits rather than going to the tray.
+        self.quitting.store(true, Ordering::SeqCst);
+        if let Some(app) = self.app.get() {
+            app.exit(0);
+        }
+    }
+
+    /// Follows any lock or unlock, whatever caused it: the tray icon changes and the screen is told.
+    /// Only a change is passed on, so the half-second watchdog costs nothing while nothing happens.
+    fn report_state(&self) {
+        let unlocked = self.vault.is_unlocked();
+        if self.reported_unlocked.swap(unlocked, Ordering::SeqCst) == unlocked {
+            return;
+        }
+        trace(&format!("tray-state {}", if unlocked { "unlocked" } else { "locked" }));
+        if let Ok(tray) = self.tray.lock()
+            && let Some(tray) = tray.as_ref()
+        {
+            tray.refresh_state();
+        }
+        // A screen that was not told keeps what it shows, so the next watch tells it again.
+        let told = self.app.get().and_then(|app| app.get_webview_window("main")).is_some_and(|window| window.eval(STATE_CHANGED).is_ok());
+        if !told {
+            self.reported_unlocked.store(!unlocked, Ordering::SeqCst);
+        }
+    }
+
+    fn tray_available(&self) -> bool {
+        self.tray.lock().is_ok_and(|tray| tray.as_ref().is_some_and(Tray::available))
+    }
+
+    /// A window hidden in the tray needs the icon to come back. When the icon has been missing for a
+    /// while (the taskbar did not come back, or the tray's thread ended), the window is shown again.
+    fn watch_tray(&self) {
+        let missing = self.hidden.load(Ordering::SeqCst) && !self.quitting.load(Ordering::SeqCst) && !self.tray_available();
+        let Ok(mut since) = self.tray_missing_since.lock() else { return };
+        if !missing {
+            *since = None;
+            return;
+        }
+        let started = *since.get_or_insert_with(Instant::now);
+        if started.elapsed() < TRAY_MISSING_WAIT {
+            return;
+        }
+        *since = None;
+        drop(since);
+        trace("tray-missing");
+        if let Some(app) = self.app.get() {
+            let main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = main.get_webview_window("main") {
+                    show_window(&window, &main.state::<SharedDesktop>());
+                }
+            });
+        }
     }
 
     /// assertAvailable in desktop-main.ts. The core calls it where the Electron handlers did.
@@ -91,6 +194,8 @@ impl Desktop {
 
     /// The key and the copy expire here even if the page hangs, so expiry never depends on polling.
     /// Any lock, however it happened, clears this app's copy, as onVaultState does in Electron.
+    /// This runs on its own thread, so a window in the tray, whose page the WebView slows down or
+    /// pauses, still locks on time.
     fn watch(&self) {
         self.vault.expire();
         if self.vault.is_unlocked() {
@@ -98,15 +203,30 @@ impl Desktop {
         } else {
             self.clipboard.clear_owned();
         }
+        self.report_state();
+        self.watch_tray();
     }
 
     fn quit(&self) {
         self.quitting.store(true, Ordering::SeqCst);
         self.lock_and_clear(LockReason::WindowClosed);
+        // Another app may hold the clipboard open for a moment, and the watchdog will not be there
+        // to try again after the exit.
+        let deadline = Instant::now() + CLEAR_WAIT;
+        while !self.clipboard.clear_owned() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         // The lock cancels a switch at its next check; it then reopens the vault before it returns.
         let deadline = Instant::now() + QUIT_WAIT;
         while self.vault.is_switching() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
+        }
+        // Taken out before it is dropped: dropping waits for the tray thread, which may itself be
+        // reporting a lock and need this mutex.
+        let tray = self.tray.lock().ok().and_then(|mut tray| tray.take());
+        if tray.is_some() {
+            drop(tray);
+            trace("tray-removed");
         }
         trace("exit-complete");
     }
@@ -162,6 +282,7 @@ async fn vault_lock(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>,
         trace("vault-locked manual");
         let status = vault.lock(session_id.as_ref())?;
         desktop.clipboard.clear_owned();
+        desktop.report_state();
         Ok(status)
     })
     .await
@@ -235,10 +356,13 @@ struct WindowPreferences {
     prefs: WindowPrefs,
     listener: Option<HotkeyListener>,
     registration_error: Option<&'static str>,
+    autostart: autostart::Autostart,
 }
 
+const DESKTOP_SETTINGS_INVALID: &str = "タスクトレイと起動の設定が正しくありません";
+
 impl WindowPreferences {
-    fn start(directory: PathBuf, app: &AppHandle) -> Self {
+    fn start(directory: PathBuf, app: &AppHandle, autostart: autostart::Autostart) -> Self {
         let prefs = WindowPrefs::load(&directory);
         let app = app.clone();
         let listener = HotkeyListener::start(Box::new(move || queue_summon(&app))).ok();
@@ -247,7 +371,27 @@ impl WindowPreferences {
             (None, _) => Some(HotkeyError::Failed),
             _ => None,
         }.map(|error| error.message());
-        Self { directory, prefs, listener, registration_error }
+        Self { directory, prefs, listener, registration_error, autostart }
+    }
+
+    fn desktop_status(&self) -> Value {
+        json!({ "closeToTray": self.prefs.close_to_tray, "trayNotice": self.prefs.tray_notice, "autostart": self.autostart.status() })
+    }
+
+    /// Sign-in start is changed first, since the registry may refuse; a settings file that cannot be
+    /// saved then puts the entry back as it was.
+    fn set_desktop(&mut self, close_to_tray: bool, tray_notice: bool, start_at_sign_in: bool) -> Result<Value, String> {
+        // The entry as it was, so a failure puts back even an entry left by another copy of the app.
+        let before = self.autostart.snapshot();
+        self.autostart.set(start_at_sign_in)?;
+        let previous = (self.prefs.close_to_tray, self.prefs.tray_notice);
+        (self.prefs.close_to_tray, self.prefs.tray_notice) = (close_to_tray, tray_notice);
+        if let Err(error) = self.prefs.save(&self.directory) {
+            (self.prefs.close_to_tray, self.prefs.tray_notice) = previous;
+            let _ = self.autostart.restore(before);
+            return Err(error);
+        }
+        Ok(self.desktop_status())
     }
 
     fn shortcut_status(&self) -> Value {
@@ -308,6 +452,37 @@ async fn settings_global_shortcut_set(
             .ok_or_else(|| VaultError::bad_request("呼び出しキーの設定が正しくありません"))?;
         settings.set_shortcut(shortcut, summon_compact).map_err(|message| VaultError::new(500, message))
     }).await
+}
+
+/// The tray and sign-in settings. Reading needs no session: they hold nothing from the vault.
+#[tauri::command]
+fn settings_desktop_get(settings: State<'_, WindowSettings>) -> Result<Value, String> {
+    let settings = settings.lock().map_err(|_| window_prefs::SAVE_FAILED)?;
+    Ok(settings.desktop_status())
+}
+
+/// Changing them needs the open vault's session, as the other settings do.
+#[tauri::command]
+async fn settings_desktop_set(
+    vault: State<'_, Shared>, settings: State<'_, WindowSettings>, session_id: Option<Value>, payload: Option<Value>,
+) -> Result<Value, String> {
+    let settings = Arc::clone(&settings);
+    run(vault, move |vault| {
+        let mut settings = settings.lock().map_err(|_| VaultError::new(500, window_prefs::SAVE_FAILED))?;
+        vault.require_session(session_id.as_ref())?;
+        let flag = |name| payload.as_ref().and_then(|payload| payload.get(name)).and_then(Value::as_bool);
+        let (Some(close_to_tray), Some(tray_notice), Some(autostart)) = (flag("closeToTray"), flag("trayNotice"), flag("autostart")) else {
+            return Err(VaultError::bad_request(DESKTOP_SETTINGS_INVALID));
+        };
+        settings.set_desktop(close_to_tray, tray_notice, autostart).map_err(|message| VaultError::new(500, message))
+    }).await
+}
+
+/// "アプリを終了": quits completely, unlike the close button with the tray on. Like the close button,
+/// it needs no session, as it only takes things away.
+#[tauri::command]
+fn app_quit(desktop: State<'_, SharedDesktop>) {
+    desktop.request_exit("screen");
 }
 
 #[tauri::command]
@@ -536,14 +711,67 @@ fn window_set_compact(
     Ok(())
 }
 
+/// Run in the page before the window goes to the tray: its content stops being drawn at once, so
+/// whatever it showed can never be the first thing drawn when the window comes back (styles.css).
+/// The event lets the page drop a return from the tray that it has not finished drawing (App.tsx).
+const CONCEAL: &str = "document.documentElement.setAttribute('data-concealed', ''); window.dispatchEvent(new Event('cipher-vault-concealed'))";
+/// Run after the window comes back. The page reads the vault's state, and only then draws again.
+const SHOWN: &str = "window.dispatchEvent(new Event('cipher-vault-shown'))";
+const OPEN_SETTINGS: &str = "window.dispatchEvent(new Event('cipher-vault-open-settings'))";
+
+/// WebView2 keeps drawing a hidden window unless told otherwise. Not drawing saves the CPU while the
+/// app waits in the tray and makes the page report itself hidden, so its own polling pauses.
+fn set_webview_visible(window: &WebviewWindow, visible: bool) {
+    let _ = window.with_webview(move |webview| {
+        let _ = unsafe { webview.controller().SetIsVisible(visible) };
+    });
+}
+
+/// The close button, Alt+F4 and the taskbar's "close window" with the tray on. The vault stays as
+/// it is: hiding is not a lock, and the idle limit and the OS events keep working (`Desktop::watch`).
+fn hide_to_tray(window: &WebviewWindow, desktop: &Desktop, notice: bool) {
+    let _ = window.eval(CONCEAL);
+    let _ = window.hide();
+    set_webview_visible(window, false);
+    desktop.hidden.store(true, Ordering::SeqCst);
+    trace("window-hidden");
+    if notice
+        && !desktop.tray_noticed.swap(true, Ordering::SeqCst)
+        && let Ok(tray) = desktop.tray.lock()
+        && let Some(tray) = tray.as_ref()
+    {
+        tray.show_notice();
+        trace("tray-notice");
+    }
+}
+
+/// Brings the window back from the tray, the taskbar or behind other windows. Showing it is not
+/// activity: the idle limit counts on, and an overdue one locks before anything is drawn.
+fn show_window(window: &WebviewWindow, desktop: &Desktop) {
+    desktop.vault.expire();
+    desktop.report_state();
+    let hidden = !matches!(window.is_visible(), Ok(true));
+    if hidden {
+        // Concealed already when it went to the tray; asked again before the WebView draws anything.
+        let _ = window.eval(CONCEAL);
+        set_webview_visible(window, true);
+        let _ = window.show();
+    }
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    desktop.hidden.store(false, Ordering::SeqCst);
+    if hidden {
+        let _ = window.eval(SHOWN);
+        trace("window-shown");
+    }
+}
+
 fn summon(window: &WebviewWindow, compact: bool) {
     if matches!(window.is_visible(), Ok(true)) && matches!(window.is_minimized(), Ok(false)) && matches!(window.is_focused(), Ok(true)) {
         let _ = window.minimize();
         trace("summon-hidden");
     } else {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        show_window(window, &window.state::<SharedDesktop>());
         let _ = window.eval(format!("window.dispatchEvent(new CustomEvent('cipher-vault-summon', {{ detail: {{ compact: {compact} }} }}))"));
         trace("summoned");
     }
@@ -558,6 +786,50 @@ fn queue_summon(app: &AppHandle) {
             summon(&window, compact);
         }
     });
+}
+
+/// What the tray's menu, its double click and a second launch ask for. Lock and quit act at once,
+/// whether or not the window is shown; the window is shown on the main thread, as Tauri requires.
+fn on_tray_command(app: &AppHandle, command: TrayCommand) {
+    trace(&format!("tray-command {}", command.name()));
+    let desktop = Arc::clone(app.state::<SharedDesktop>().inner());
+    match command {
+        TrayCommand::Lock => desktop.lock_and_clear(LockReason::Manual),
+        TrayCommand::Quit => desktop.request_exit("tray"),
+        TrayCommand::Open | TrayCommand::Settings => {
+            let main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = main.get_webview_window("main") {
+                    show_window(&window, &desktop);
+                    // The screen opens the settings only while the vault is open (App.tsx), so the
+                    // lock screen stays in front of them; the menu item is disabled while locked.
+                    if command == TrayCommand::Settings {
+                        let _ = window.eval(OPEN_SETTINGS);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Lets the shell check choose a tray menu item without the real menu: the file holds the item's name.
+#[cfg(feature = "e2e")]
+fn watch_tray_file(app: &AppHandle) {
+    let marker = std::env::var_os("CIPHER_VAULT_E2E_TRAY_FILE").map(PathBuf::from).filter(|path| path.is_absolute());
+    if let Some(marker) = marker {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            while !app.state::<SharedDesktop>().quitting.load(Ordering::SeqCst) {
+                if let Ok(text) = std::fs::read_to_string(&marker)
+                    && std::fs::remove_file(&marker).is_ok()
+                    && let Some(command) = TrayCommand::parse(text.trim())
+                {
+                    on_tray_command(&app, command);
+                }
+                std::thread::sleep(WATCHDOG_INTERVAL);
+            }
+        });
+    }
 }
 
 /// Lets the shell check request a press without reserving a real key.
@@ -624,7 +896,10 @@ fn with_debugging_port<'a, R: tauri::Runtime, M: tauri::Manager<R>>(builder: Web
 /// environment, so the update check passes the e2e build's settings as arguments as well.
 #[cfg(feature = "e2e")]
 fn apply_e2e_arguments() {
-    const NAMES: [&str; 5] = ["CIPHER_VAULT_DATA_DIR", "CIPHER_VAULT_E2E_DEBUG_PORT", "CIPHER_VAULT_E2E_PROFILE", "CIPHER_VAULT_E2E_DOWNLOADS", "CIPHER_VAULT_E2E_SUMMON_FILE"];
+    const NAMES: [&str; 6] = [
+        "CIPHER_VAULT_DATA_DIR", "CIPHER_VAULT_E2E_DEBUG_PORT", "CIPHER_VAULT_E2E_PROFILE", "CIPHER_VAULT_E2E_DOWNLOADS", "CIPHER_VAULT_E2E_SUMMON_FILE",
+        "CIPHER_VAULT_E2E_TRAY_FILE",
+    ];
     for argument in std::env::args().skip(1) {
         if let Some((name, value)) = argument.strip_prefix("--e2e-env=").and_then(|setting| setting.split_once('='))
             && NAMES.contains(&name)
@@ -677,8 +952,11 @@ fn main() {
         fail_startup(&electron_guard::message(&product_name));
     }
     let directory = location.path;
-    // Before the vault opens, so a second copy never touches it.
-    let _instance = match single_instance::claim(&directory) {
+    // Started by Windows at sign-in: the app waits in the tray, locked, without showing the window.
+    let started_at_sign_in = std::env::args().skip(1).any(|argument| argument == autostart::ARGUMENT);
+    // Before the vault opens, so a second copy never touches it. A start at sign-in leaves an app
+    // that already runs as it is; any other start brings its window back.
+    let _instance = match single_instance::claim(&directory, !started_at_sign_in) {
         Ok(Some(instance)) => instance,
         Ok(None) => {
             trace("already-running");
@@ -686,8 +964,10 @@ fn main() {
         }
         Err(message) => fail_startup(&message),
     };
+    let autostart = autostart::Autostart::new(&product_name, location.default_folder, directory.clone());
+    let folder_key = single_instance::folder_key(&directory);
     let vault: Shared = Arc::new(Vault::open(&directory).unwrap_or_else(|error| fail_startup(&error.message)));
-    let desktop: SharedDesktop = Arc::new(Desktop { vault: Arc::clone(&vault), clipboard: ExpiringClipboard::new(clipboard_port()), power: PowerGuard::default(), quitting: AtomicBool::new(false) });
+    let desktop: SharedDesktop = Arc::new(Desktop::new(Arc::clone(&vault)));
     // The vault keeps only a weak link back, so the two do not keep each other alive.
     let checker = Arc::downgrade(&desktop);
     vault.set_availability(Box::new(move || checker.upgrade().map_or(Ok(()), |desktop| desktop.assert_available())));
@@ -732,6 +1012,9 @@ fn main() {
             settings_auto_lock_set,
             settings_global_shortcut_get,
             settings_global_shortcut_set,
+            settings_desktop_get,
+            settings_desktop_set,
+            app_quit,
             password_generate,
             backup_export,
             backup_restore,
@@ -766,21 +1049,56 @@ fn main() {
                 .on_navigation(is_application_url)
                 .on_new_window(|_url, _features| NewWindowResponse::Deny)
                 .on_download(backup_download::handle)
-                .disable_drag_drop_handler();
+                .disable_drag_drop_handler()
+                .visible(!started_at_sign_in);
             #[cfg(feature = "e2e")]
             let builder = with_debugging_port(builder);
             let window = builder.build()?;
-            app.manage(Arc::new(Mutex::new(WindowPreferences::start(directory, app.handle()))));
+            if started_at_sign_in {
+                set_webview_visible(&window, false);
+                app.state::<SharedDesktop>().hidden.store(true, Ordering::SeqCst);
+                trace("started-in-tray");
+            }
+            app.manage(Arc::new(Mutex::new(WindowPreferences::start(directory, app.handle(), autostart))));
             #[cfg(feature = "e2e")]
             watch_summon_file(app.handle());
             let desktop = Arc::clone(app.state::<SharedDesktop>().inner());
+            let _ = desktop.app.set(app.handle().clone());
+            let reader = Arc::clone(&desktop.vault);
+            let handle = app.handle().clone();
+            match Tray::start(&folder_key, Box::new(move || reader.is_unlocked()), Box::new(move |command| on_tray_command(&handle, command))) {
+                Ok(tray) => {
+                    trace(&format!("tray-window {}", tray.window()));
+                    if let Ok(mut slot) = desktop.tray.lock() {
+                        *slot = Some(tray);
+                    }
+                }
+                // Without the tray the app works as before the tray: closing the window quits.
+                Err(message) => {
+                    eprintln!("{message}");
+                    trace("tray-failed");
+                }
+            }
+            #[cfg(feature = "e2e")]
+            watch_tray_file(app.handle());
             let closed = Arc::clone(&desktop);
             let closing = window.clone();
             // The Electron app locks when its window closes; the process may outlive the window.
             window.on_window_event(move |event| {
                 match event {
-                    WindowEvent::CloseRequested { .. } if closing.state::<WindowLayout>().normal.lock().is_ok_and(|normal| normal.is_some()) => {
-                        save_compact_bounds(&closing.state::<WindowSettings>(), current_compact_bounds(&closing));
+                    WindowEvent::CloseRequested { api, .. } => {
+                        if closing.state::<WindowLayout>().normal.lock().is_ok_and(|normal| normal.is_some()) {
+                            save_compact_bounds(&closing.state::<WindowSettings>(), current_compact_bounds(&closing));
+                        }
+                        // Every way to close the window (its button, Alt+F4, the taskbar) arrives here.
+                        // Quitting, or with the tray off or missing, the window closes and the app ends.
+                        let (to_tray, notice) = closing.state::<WindowSettings>().lock().map_or((false, false), |settings| (settings.prefs.close_to_tray, settings.prefs.tray_notice));
+                        // Without an icon to come back through, the window closes as it did before the tray.
+                        let has_tray = closed.tray_available();
+                        if to_tray && has_tray && !closed.quitting.load(Ordering::SeqCst) {
+                            api.prevent_close();
+                            hide_to_tray(&closing, &closed, notice);
+                        }
                     }
                     WindowEvent::Destroyed => closed.lock_and_clear(LockReason::WindowClosed),
                     _ => {}

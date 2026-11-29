@@ -131,8 +131,9 @@ try {
     const { sessionId } = await api(page, "fetchVaultStatus()");
     return api(page, `unlockVault({ masterPassword: ${JSON.stringify(PASSWORD)} }, ${JSON.stringify(sessionId)})`);
   };
-  const closeApp = async () => {
-    powershell(`[void](Get-Process -Id ${child.pid}).CloseMainWindow()`);
+  // Closing the window would only put it in the tray, so the app is quit as "アプリを終了" does.
+  const closeApp = async (page) => {
+    await page.evaluate("window.passwordManager.quitApp()").catch(() => undefined);
     await until("the app to exit", () => child.exitCode !== null);
   };
   const downloadFrom = async (page, nextOffer) => {
@@ -176,8 +177,8 @@ try {
   assert.deepEqual(result.declined, { value: false }, "unsaved edits are never dropped by the desktop side");
   assert.equal((await updateState(app.page)).status, "downloaded");
   assert.equal((await api(app.page, "fetchVaultStatus()")).isUnlocked, true, "refusing keeps the vault open");
+  await closeApp(app.page);
   app.page.close();
-  await closeApp();
 
   // ---- Second run: through the screen, with a new item being typed. The version dialog asks in the
   // app's own dialog; going back to editing keeps everything, and discarding installs the update.
@@ -229,10 +230,10 @@ try {
   const entry = await api(page, `fetchEntry(${JSON.stringify(created.id)}, ${JSON.stringify(opened.sessionId)})`);
   result.keptEntry = { count: items.length, serviceName: entry.serviceName, password: entry.password === "synthetic-entry-password" };
   assert.deepEqual(result.keptEntry, { count: 1, serviceName: "Update check", password: true });
+  // The restarted app is not this script's child, so it is quit from its screen and found by its path.
+  await page.evaluate("window.passwordManager.quitApp()").catch(() => undefined);
   page.close();
-  // The restarted app is not this script's child, so it is found by its path and closed like a window.
   const quotedExe = exe.replaceAll("'", "''");
-  powershell(`Get-Process | Where-Object { $_.Path -eq '${quotedExe}' } | ForEach-Object { [void]$_.CloseMainWindow() }`);
   await until("the restarted app to exit", () => powershell(`@(Get-Process | Where-Object { $_.Path -eq '${quotedExe}' }).Count`) === "0", 30000);
   result.installedVersion = powershell(`(Get-Item -LiteralPath '${quotedExe}').VersionInfo.ProductVersion`);
   assert.equal(result.installedVersion, NEW_VERSION);

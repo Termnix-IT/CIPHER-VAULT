@@ -35,11 +35,15 @@ pub struct WindowPrefs {
     pub global_shortcut: Option<Hotkey>,
     pub summon_compact: bool,
     pub compact_bounds: Option<CompactBounds>,
+    /// The close button and Alt+F4 put the window in the tray instead of quitting.
+    pub close_to_tray: bool,
+    /// Say so the first time the window goes to the tray after each start.
+    pub tray_notice: bool,
 }
 
 impl Default for WindowPrefs {
     fn default() -> Self {
-        Self { global_shortcut: None, summon_compact: true, compact_bounds: None }
+        Self { global_shortcut: None, summon_compact: true, compact_bounds: None, close_to_tray: true, tray_notice: true }
     }
 }
 
@@ -54,6 +58,9 @@ impl WindowPrefs {
                 global_shortcut: value.get("globalShortcut").and_then(Value::as_str).and_then(|text| Hotkey::parse(text).ok()),
                 summon_compact: value.get("summonCompact").and_then(Value::as_bool).unwrap_or(true),
                 compact_bounds: value.get("compactBounds").and_then(CompactBounds::parse),
+                // Files from before the tray have neither, and get the defaults.
+                close_to_tray: value.get("closeToTray").and_then(Value::as_bool).unwrap_or(true),
+                tray_notice: value.get("trayNotice").and_then(Value::as_bool).unwrap_or(true),
             })
         };
         read().unwrap_or_default()
@@ -72,6 +79,8 @@ impl WindowPrefs {
             "globalShortcut": self.global_shortcut.map(|hotkey| hotkey.to_string()),
             "summonCompact": self.summon_compact,
             "compactBounds": bounds,
+            "closeToTray": self.close_to_tray,
+            "trayNotice": self.tray_notice,
         });
         let pending = dir.join(format!(".{NAME}.{}.tmp", uuid::Uuid::new_v4()));
         let mut file = OpenOptions::new().write(true).create_new(true).open(&pending).map_err(|_| failed())?;
@@ -110,7 +119,7 @@ mod tests {
     #[test]
     fn defaults_for_missing_or_unreadable_settings() {
         let dir = TemporaryDirectory::new();
-        assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs { global_shortcut: None, summon_compact: true, compact_bounds: None });
+        assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs { global_shortcut: None, summon_compact: true, compact_bounds: None, close_to_tray: true, tray_notice: true });
         fs::write(dir.0.join(NAME), b"not JSON").unwrap();
         assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs::default());
     }
@@ -122,6 +131,8 @@ mod tests {
             global_shortcut: Hotkey::parse("Ctrl+Alt+Space").ok(),
             summon_compact: false,
             compact_bounds: Some(CompactBounds { x: -100, y: 80, width: 400.5, height: 640.0 }),
+            close_to_tray: false,
+            tray_notice: false,
         };
         prefs.save(&dir.0).unwrap();
         assert_eq!(WindowPrefs::load(&dir.0), prefs);
@@ -132,6 +143,8 @@ mod tests {
                 "globalShortcut": "Ctrl+Alt+Space",
                 "summonCompact": false,
                 "compactBounds": { "x": -100, "y": 80, "width": 400.5, "height": 640.0 },
+                "closeToTray": false,
+                "trayNotice": false,
             })
         );
         WindowPrefs::default().save(&dir.0).unwrap();
@@ -151,10 +164,21 @@ mod tests {
                 global_shortcut: None,
                 summon_compact: false,
                 compact_bounds: Some(CompactBounds { x: 10, y: 20, width: 400.0, height: 640.0 }),
+                ..WindowPrefs::default()
             }
         );
         fs::write(&path, br#"{"globalShortcut":"Ctrl+Alt+A","summonCompact":1,"compactBounds":{"x":10,"y":20,"width":0,"height":640}}"#).unwrap();
         assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs { global_shortcut: Hotkey::parse("Ctrl+Alt+A").ok(), ..WindowPrefs::default() });
+    }
+
+    #[test]
+    fn settings_from_before_the_tray_keep_it_on() {
+        let dir = TemporaryDirectory::new();
+        let path = dir.0.join(NAME);
+        fs::write(&path, br#"{"globalShortcut":null,"summonCompact":false,"compactBounds":null}"#).unwrap();
+        assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs { summon_compact: false, ..WindowPrefs::default() });
+        fs::write(&path, br#"{"closeToTray":false,"trayNotice":"no"}"#).unwrap();
+        assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs { close_to_tray: false, ..WindowPrefs::default() });
     }
 
     #[test]

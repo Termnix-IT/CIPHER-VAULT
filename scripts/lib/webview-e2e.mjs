@@ -14,9 +14,9 @@ export function powershell(script) {
   return result.stdout.trim();
 }
 
-export function sendOsMessage(window, [message, wparam]) {
+export function sendOsMessage(window, [message, wparam, lparam = 0]) {
   powershell(`Add-Type -Namespace E2E -Name Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr SendMessageW(System.IntPtr window, uint message, System.IntPtr wparam, System.IntPtr lparam);'
-    [void][E2E.Win32]::SendMessageW([IntPtr][long]${Number(window)}, ${message}, [IntPtr]${wparam}, [IntPtr]0)`);
+    [void][E2E.Win32]::SendMessageW([IntPtr][long]${Number(window)}, ${message}, [IntPtr]${wparam}, [IntPtr]${lparam})`);
 }
 
 export async function until(label, check, timeoutMs = 15000) {

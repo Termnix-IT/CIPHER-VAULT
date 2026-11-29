@@ -22,7 +22,7 @@ rfd = { version = "0.17", default-features = false, features = ["common-controls
 tauri = { version = "2.12", features = ["custom-protocol"] }
 # The same versions Tauri already uses. A mismatch would not compile against its webview handle.
 webview2-com = "0.39"
-# The clipboard, the screen lock and power notifications, and the single-app check.
+# The clipboard, the screen lock and power notifications, the single-app check, the tray icon and sign-in start.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -34,6 +34,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

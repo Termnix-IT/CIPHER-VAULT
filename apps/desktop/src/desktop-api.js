@@ -16,12 +16,19 @@
       throw new Error(typeof error === "string" ? error : "処理に失敗しました");
     }
   };
-  const noSubscription = () => () => undefined;
-  // The screen polls the vault status every second, so the lock reaches it without a pushed event.
-  // The update state is polled here for the same reason, and passed on only when it changes.
+  // The screen polls the vault status every second while it is shown. The desktop also announces each
+  // lock and unlock (main.rs, report_state), so a window in the tray, which does not poll, still drops
+  // what it showed as soon as the vault locks. The screen reads the status itself on each announcement.
+  const watchVaultState = (listener) => {
+    const announced = () => listener();
+    window.addEventListener("cipher-vault-state", announced);
+    return () => window.removeEventListener("cipher-vault-state", announced);
+  };
+  // The update state is polled here, and passed on only when it changes. A hidden window skips it.
   const watchUpdates = (listener) => {
     let last = "";
     const timer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       call("update_state").then((state) => {
         const key = JSON.stringify(state);
         if (key !== last) { last = key; listener(state); }
@@ -31,7 +38,7 @@
   };
   const api = {
     fetchVaultStatus: () => call("vault_status"),
-    onVaultState: noSubscription,
+    onVaultState: watchVaultState,
     onUpdateState: watchUpdates,
     getUpdateState: () => call("update_state"),
     recordVaultActivity: (sessionId) => call("vault_activity", { sessionId }),
@@ -51,6 +58,9 @@
     setAutoLock: (payload, sessionId) => call("settings_auto_lock_set", { sessionId, payload }),
     getGlobalShortcut: () => call("settings_global_shortcut_get"),
     setGlobalShortcut: (payload, sessionId) => call("settings_global_shortcut_set", { sessionId, payload }),
+    getDesktopSettings: () => call("settings_desktop_get"),
+    setDesktopSettings: (payload, sessionId) => call("settings_desktop_set", { sessionId, payload }),
+    quitApp: () => call("app_quit"),
     generatePassword: (options, sessionId) => call("password_generate", { sessionId, options }),
     exportBackup: (payload, sessionId) => call("backup_export", { sessionId, payload }),
     restoreBackup: (payload, sessionId) => call("backup_restore", { sessionId, payload }),

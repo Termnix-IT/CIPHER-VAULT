@@ -16,6 +16,8 @@ pub struct Location {
     pub path: PathBuf,
     /// The folder the Electron app of this product opens, however it was chosen.
     pub shared_with_electron: bool,
+    /// The product's own folder, chosen without the variable. Only this app may start at sign-in.
+    pub default_folder: bool,
 }
 
 /// Lower-cased with one trailing separator, so a folder never matches a longer name.
@@ -77,13 +79,13 @@ fn product_folder(product_name: &str, app_data: Option<&std::ffi::OsStr>) -> Res
 
 fn resolve_with(product_name: &str, variable: Option<&std::ffi::OsStr>, app_data: Option<&std::ffi::OsStr>) -> Result<Location, String> {
     let Some(value) = variable else {
-        return Ok(Location { path: product_folder(product_name, app_data)?, shared_with_electron: true });
+        return Ok(Location { path: product_folder(product_name, app_data)?, shared_with_electron: true, default_folder: true });
     };
     let path = from_variable(value, app_data)?;
     // The variable may name the product's own folder, which the Electron app opens as well.
     let electron = app_data.map(Path::new).and_then(|directory| directory.join(product_name).join("data").canonicalize().ok());
     let shared_with_electron = electron.is_some_and(|electron| comparable(&electron.to_string_lossy()) == comparable(&path.to_string_lossy()));
-    Ok(Location { path, shared_with_electron })
+    Ok(Location { path, shared_with_electron, default_folder: false })
 }
 
 pub fn resolve(product_name: &str) -> Result<Location, String> {
