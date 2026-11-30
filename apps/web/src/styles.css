@@ -619,37 +619,102 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .entry-favorite { display: inline-flex; flex-shrink: 0; color: var(--warning); }
 .entry-favorite svg { width: 12px; height: 12px; }
 
-.settings-dialog { --tool-label: 96px; height: min(600px, calc(100vh - 48px)); }
+/* =============================
+   SETTINGS
+   Sections are set apart by space and one faint line; inside one, each item reads from its name and
+   note on the left to its control on the right. The header and footer show an edge only while the
+   body scrolls under them, so a frame that fits shows no lines but the ones between sections.
+   ============================= */
+.settings-dialog {
+  width: min(600px, calc(100vw - 32px)); height: min(640px, calc(100vh - 38px - 24px));
+  border-color: var(--border); box-shadow: 0 24px 64px rgba(0, 0, 0, .45);
+  timeline-scope: --settings-scroll;
+}
 .settings-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.settings-field {
-  display: grid; grid-template-columns: var(--tool-label) minmax(0, 1fr); align-items: center; gap: 8px;
-  min-height: 44px; padding: 0 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-dim);
+.settings-heading { height: 56px; padding: 0 12px 0 24px; background: transparent; border-bottom-color: transparent; }
+.settings-heading h2 { font-size: 15px; font-weight: 600; color: var(--text-strong); letter-spacing: .02em; }
+.settings-heading > .icon-btn { width: 32px; height: 32px; }
+.settings-body { padding: 0 24px 24px; scroll-timeline: --settings-scroll y; }
+.settings-footer { min-height: 64px; padding: 0 24px; border-top-color: transparent; }
+@keyframes settings-edge-in { from { border-color: transparent; } to { border-color: var(--border); } }
+@keyframes settings-edge-out { from { border-color: var(--border); } to { border-color: transparent; } }
+.settings-heading { animation: settings-edge-in linear both; animation-timeline: --settings-scroll; animation-range: 0 16px; }
+.settings-footer { animation: settings-edge-out linear both; animation-timeline: --settings-scroll; animation-range: calc(100% - 16px) 100%; }
+/* Without the animation the edges stay, faint, as the only sign of what scrolls. */
+@media (prefers-reduced-motion: reduce) { .settings-heading, .settings-footer { border-color: var(--border-subtle); } }
+
+.settings-section { padding-block: 16px 24px; }
+.settings-section:last-of-type { padding-bottom: 0; }
+.settings-section + .settings-section { border-top: 1px solid var(--border-subtle); padding-top: 24px; }
+.settings-section-title { margin-bottom: 16px; font-size: 12px; font-weight: 600; color: var(--text-dim); letter-spacing: .04em; }
+.settings-section > * + * { margin-top: 20px; }
+.settings-section > .settings-warning, .settings-section > .settings-error { margin-top: 12px; }
+.settings-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 32px; }
+/* A switch lines up with the item's name rather than the middle of a long note. */
+label.settings-row { align-items: start; cursor: pointer; }
+label.settings-row:has(.settings-switch:disabled) { cursor: default; }
+.settings-row--stacked { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
+.settings-row-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.settings-row-label { color: var(--text); font-size: 13px; font-weight: 500; line-height: 1.5; }
+.settings-row-note { color: var(--text-dim); font-size: 12px; line-height: 1.65; }
+/* Japanese lines break between phrases rather than inside a word. */
+.settings-row-label, .settings-row-note, .settings-warning p { word-break: auto-phrase; }
+.settings-row:has(.settings-switch:disabled) .settings-row-text { opacity: .55; }
+
+.settings-select {
+  width: 240px; height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--raised); color: var(--text); font-size: 13px; transition: border-color 120ms ease;
 }
-.settings-field select {
-  width: 100%; min-width: 0; height: 28px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--raised); color: var(--text); font-size: 13px;
-}
-.settings-field select:focus { outline: none; border-color: var(--accent); }
-.settings-field select option { background: var(--raised); color: var(--text); }
-.settings-warning {
-  margin: 0 12px 8px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent); border-radius: var(--radius);
-  background: color-mix(in srgb, var(--warning) 10%, transparent); color: var(--warning); font-size: 12px; line-height: 1.6;
-}
-.settings-dialog .form-error { padding: 0 12px 8px; font-size: 12px; }
-.settings-field--section { margin-top: 8px; border-top: 1px solid var(--border); }
+.settings-select:hover:not(:disabled) { border-color: var(--border-strong); }
+.settings-select:focus-visible { outline: none; border-color: var(--accent); }
+.settings-select option { background: var(--raised); color: var(--text); }
 .settings-shortcut { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.settings-shortcut .btn { height: 28px; }
+.settings-shortcut .btn { height: 34px; }
 /* Reads like a field, but it records the next key press instead of taking text. */
 .shortcut-recorder {
-  flex: 1; min-width: 0; height: 28px; padding: 0 8px; display: flex; align-items: center;
+  width: 280px; min-width: 0; height: 34px; padding: 0 10px; display: flex; align-items: center;
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised);
   color: var(--text); font: 13px var(--font-mono); text-align: left; white-space: nowrap; overflow: hidden;
+  transition: border-color 120ms ease;
 }
 .shortcut-recorder:hover:not(:disabled) { border-color: var(--border-strong); }
 .shortcut-recorder:focus-visible { outline: none; border-color: var(--accent); }
 .shortcut-recorder--recording { border-color: var(--accent); color: var(--accent); font-family: var(--font-ui); font-size: 12px; }
-.settings-check { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px 0 calc(var(--tool-label) + 20px); font-size: 12px; color: var(--text); border-bottom: 1px solid var(--border-subtle); }
-.settings-inline-check { display: flex; align-items: center; gap: 8px; min-height: 36px; color: var(--text); }
+/* A checkbox drawn as a switch: the setting takes effect as a state, on or off, once saved. The track
+   follows the design's corner radius, so it stays square in シンプル. */
+.settings-dialog .settings-switch {
+  appearance: none; position: relative; flex-shrink: 0; width: 34px; height: 20px; margin-top: 0;
+  border: 1px solid var(--border-strong); border-radius: calc(var(--radius) + 1px); background: var(--raised);
+  cursor: pointer; transition: background 140ms ease, border-color 140ms ease;
+}
+.settings-dialog .settings-switch::before {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px;
+  border-radius: max(1px, calc(var(--radius) - 1px)); background: var(--text-dim);
+  transition: transform 160ms var(--ease), background 140ms ease;
+}
+.settings-dialog .settings-switch:checked { border-color: var(--accent); background: var(--accent); }
+.settings-dialog .settings-switch:checked::before { transform: translateX(14px); background: var(--on-accent); }
+.settings-row:hover .settings-switch:not(:disabled):not(:checked) { border-color: var(--text-faint); }
+.settings-row:hover .settings-switch:checked:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
+.settings-dialog .settings-switch:disabled { opacity: .45; cursor: default; }
+.settings-dialog .settings-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Set apart from the notes by its color, its icon and its tint, without a frame. */
+.settings-warning {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; padding: 10px 12px;
+  border-radius: var(--radius); background: color-mix(in srgb, var(--warning) 9%, transparent);
+  color: var(--text); font-size: 12px; line-height: 1.65;
+}
+.settings-warning svg { width: 16px; height: 16px; margin-top: 2px; color: var(--warning); }
+.settings-warning strong { display: block; margin-bottom: 2px; color: var(--warning); font-weight: 500; }
+.settings-error { color: var(--danger); font-size: 12px; line-height: 1.6; }
+.settings-body > .settings-error { margin-top: 4px; }
+
+.settings-actions { display: flex; gap: 8px; }
+.settings-footer .btn { height: 32px; padding: 0 16px; }
+.settings-footer .btn--primary { min-width: 88px; }
+/* Nothing to save reads as a resting button, not a faded call to action. */
+.settings-footer .btn--primary:disabled { opacity: 1; border-color: var(--border); background: var(--raised); color: var(--text-faint); box-shadow: none; }
 
 /* =============================
    COMPACT VIEW
@@ -754,7 +819,12 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 [data-design="luminous"] .file-drop,
 [data-design="luminous"] .lock-legacy { border-radius: var(--radius-lg); }
 [data-design="luminous"] .favorites-toggle--on svg { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--warning) 45%, transparent)); }
-[data-design="luminous"] .settings-warning { border-radius: var(--radius-lg); }
+[data-design="luminous"] .settings-dialog { border-radius: var(--radius-lg); }
+[data-design="luminous"] .settings-select:focus-visible,
+[data-design="luminous"] .shortcut-recorder:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft); }
+[data-design="luminous"] .settings-dialog .settings-switch:checked { border-color: transparent; background: var(--accent-gradient); }
+[data-design="luminous"] .settings-row:hover .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); filter: brightness(1.08); }
+[data-design="luminous"] .settings-footer .btn--primary:disabled { background: var(--raised); border-color: var(--border); filter: none; }
 [data-design="luminous"] .compact-view {
   margin: 8px; border: 1px solid var(--panel-edge); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--panel-shadow);
   background:

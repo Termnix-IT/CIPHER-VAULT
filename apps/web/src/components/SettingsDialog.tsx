@@ -3,7 +3,7 @@ import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type DesktopSettingsState, typ
 import { fetchVaultStatus, getDesktopSettings, getGlobalShortcut, setAutoLock, setDesktopSettings, setGlobalShortcut } from "../lib/api";
 import { showModalDialog } from "../lib/modal";
 import { globalShortcutOf } from "../lib/shortcuts";
-import { CloseIcon } from "./Icons";
+import { CloseIcon, WarningIcon } from "./Icons";
 
 const OFF = "off";
 
@@ -28,6 +28,7 @@ type SettingsDialogProps = {
  */
 export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesktopSettings }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const current = autoLockMinutes === undefined ? "" : autoLockMinutes === null ? OFF : String(autoLockMinutes);
   const [choice, setChoice] = useState(current);
   const [hotkey, setHotkey] = useState<GlobalShortcutState | null>(null);
@@ -62,6 +63,9 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
         setHotkey(state); setShortcut(state.shortcut); setSummonCompact(state.summonCompact);
       }, () => { if (reading === opening.current) setLoadFailed(true); });
       showModalDialog(dialog);
+      // The dialog element stays mounted with the last scroll, so each opening starts again from the first
+      // section; a hidden body cannot scroll, so this comes once it is shown.
+      bodyRef.current?.scrollTo(0, 0);
     } else if (!open && dialog.open) { opening.current++; dialog.close(); }
   }, [open]);
 
@@ -127,83 +131,117 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
     setShortcut(named.text); setKeyProblem(""); setRecording(false);
   }
 
-  return <dialog className="vault-tool-dialog settings-dialog" ref={dialogRef} aria-labelledby="settings-title" onClose={onClose}
+  const busyDesktop = saving || desktop === null;
+
+  return <dialog className="vault-tool-dialog settings-dialog" ref={dialogRef} aria-labelledby="settings-title"
+    // What was read is dropped on closing, so the next opening never shows, enabled, the values of the last one.
+    onClose={() => { setDesktop(null); setHotkey(null); onClose(); }}
     onCancel={(event) => { if (saving || recording) event.preventDefault(); }}>
-    <header className="vault-tool-heading">
+    <header className="vault-tool-heading settings-heading">
       <h2 id="settings-title">設定</h2>
       <button className="icon-btn" type="button" aria-label="閉じる" data-tooltip="閉じる" disabled={saving} onClick={() => dialogRef.current?.close()}><CloseIcon /></button>
     </header>
     <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <div className="dialog-body settings-body">
-      <label className="settings-field">
-        <span className="settings-label">自動ロック</span>
-        <select value={choice} disabled={saving} onChange={(event) => setChoice(event.target.value)} aria-describedby="settings-auto-lock-note">
-          {choice === "" && <option value="" disabled>読み込み中…</option>}
-          {AUTO_LOCK_MINUTES.map((minutes) => <option key={minutes} value={minutes}>{autoLockText(minutes)}操作がないとき{minutes === 15 ? "（おすすめ）" : ""}</option>)}
-          <option value={OFF}>無効</option>
-        </select>
-      </label>
-      <p className="vault-tool-note" id="settings-auto-lock-note">
-        パソコンの画面ロック・スリープ・アプリの終了では、この設定にかかわらずロックします。
-      </p>
-      {choice === OFF && <p className="settings-warning" role="alert">
-        無効にすると、操作しないまま席を離れても保管庫は開いたままになります。離れるときはロック（Ctrl+L）か、パソコンの画面ロックを使ってください。
-      </p>}
-      <div className="settings-field settings-field--section">
-        <span className="settings-label" id="settings-hotkey-label">呼び出しキー</span>
-        <div className="settings-shortcut">
-          <button className={`shortcut-recorder ${recording ? "shortcut-recorder--recording" : ""}`} type="button"
-            aria-labelledby="settings-hotkey-label settings-hotkey-value" aria-describedby="settings-hotkey-note" aria-pressed={recording}
-            disabled={saving || hotkey === null} onClick={() => { setRecording(!recording); setKeyProblem(""); }}
-            onKeyDown={record} onBlur={() => setRecording(false)}>
-            <span id="settings-hotkey-value">{hotkey === null ? (loadFailed ? "読み込めませんでした" : "読み込み中…") : recording ? "キーを押してください（Escで中止）" : shortcut ?? "なし"}</span>
-          </button>
-          <button className="btn btn--small" type="button" disabled={saving || hotkey === null || shortcut === null} onClick={() => { setShortcut(null); setKeyProblem(""); }}>なしにする</button>
-        </div>
+      <div className="dialog-body settings-body" ref={bodyRef}>
+        <section className="settings-section" aria-labelledby="settings-security">
+          <h3 className="settings-section-title" id="settings-security">セキュリティ</h3>
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <label className="settings-row-label" htmlFor="settings-auto-lock">自動ロック</label>
+              <span className="settings-row-note" id="settings-auto-lock-note">パソコンの画面ロック・スリープ・アプリの終了では、この設定にかかわらずロックします。</span>
+            </span>
+            <select className="settings-select" id="settings-auto-lock" value={choice} disabled={saving} onChange={(event) => setChoice(event.target.value)}
+              aria-describedby="settings-auto-lock-note">
+              {choice === "" && <option value="" disabled>読み込み中…</option>}
+              {AUTO_LOCK_MINUTES.map((minutes) => <option key={minutes} value={minutes}>{autoLockText(minutes)}操作がないとき{minutes === 15 ? "（おすすめ）" : ""}</option>)}
+              <option value={OFF}>無効</option>
+            </select>
+          </div>
+          {choice === OFF && <div className="settings-warning" role="alert">
+            <WarningIcon />
+            <p><strong>無効にすると、操作しないまま席を離れても保管庫は開いたままになります。</strong>離れるときはロック（Ctrl+L）か、パソコンの画面ロックを使ってください。</p>
+          </div>}
+        </section>
+
+        <section className="settings-section" aria-labelledby="settings-shortcuts">
+          <h3 className="settings-section-title" id="settings-shortcuts">ショートカット</h3>
+          {/* The note is longer than a side column takes, so the key sits under it. */}
+          <div className="settings-row settings-row--stacked">
+            <span className="settings-row-text">
+              <span className="settings-row-label" id="settings-hotkey-label">呼び出しキー</span>
+              <span className="settings-row-note" id="settings-hotkey-note">
+                ほかのアプリを使っているときも、このキーを押すとCIPHER VAULTが手前に出て、検索欄にカーソルが移ります。もう一度押すと元のアプリへ戻ります。ロック中はロック画面を出すだけで、パスワードなどのコピーや表示はしません。
+              </span>
+            </span>
+            <span className="settings-shortcut">
+              <button className={`shortcut-recorder ${recording ? "shortcut-recorder--recording" : ""}`} type="button"
+                aria-labelledby="settings-hotkey-label settings-hotkey-value" aria-describedby="settings-hotkey-note" aria-pressed={recording}
+                disabled={saving || hotkey === null} onClick={() => { setRecording(!recording); setKeyProblem(""); }}
+                onKeyDown={record} onBlur={() => setRecording(false)}>
+                <span id="settings-hotkey-value">{hotkey === null ? (loadFailed ? "読み込めませんでした" : "読み込み中…") : recording ? "キーを押してください（Escで中止）" : shortcut ?? "なし"}</span>
+              </button>
+              <button className="btn btn--small" type="button" disabled={saving || hotkey === null || shortcut === null} onClick={() => { setShortcut(null); setKeyProblem(""); }}>なしにする</button>
+            </span>
+          </div>
+          {keyProblem && <p className="settings-error" role="alert">{keyProblem}</p>}
+          {hotkey && hotkey.shortcut && !hotkey.registered && shortcut === hotkey.shortcut && <div className="settings-warning" role="alert">
+            <WarningIcon />
+            <p>{hotkey.error ?? "呼び出しキーを登録できませんでした"}。別のキーを選んでください。</p>
+          </div>}
+          <label className="settings-row">
+            <span className="settings-row-text">
+              <span className="settings-row-label" id="settings-compact-label">呼び出したときはコンパクト表示で開く</span>
+            </span>
+            <input className="settings-switch" type="checkbox" role="switch" checked={summonCompact} disabled={saving || hotkey === null}
+              onChange={(event) => setSummonCompact(event.target.checked)} aria-labelledby="settings-compact-label" />
+          </label>
+        </section>
+
+        <section className="settings-section" aria-labelledby="settings-window">
+          <h3 className="settings-section-title" id="settings-window">ウィンドウと起動</h3>
+          <label className="settings-row">
+            <span className="settings-row-text">
+              <span className="settings-row-label" id="settings-tray-label">ウィンドウを閉じるときはタスクトレイに格納する</span>
+              <span className="settings-row-note" id="settings-tray-note">
+                {desktop === null && desktopLoadFailed ? "読み込めませんでした" :
+                  "格納中も自動ロックは働きます。完全に終了するには、タスクトレイのアイコンを右クリックするか、「ツール」メニューを開いて、「アプリを終了」を選びます。"}
+              </span>
+            </span>
+            <input className="settings-switch" type="checkbox" role="switch" checked={closeToTray} disabled={busyDesktop}
+              onChange={(event) => setCloseToTray(event.target.checked)} aria-labelledby="settings-tray-label" aria-describedby="settings-tray-note" />
+          </label>
+          <label className="settings-row">
+            <span className="settings-row-text">
+              <span className="settings-row-label" id="settings-notice-label">格納したことを通知する</span>
+              <span className="settings-row-note" id="settings-notice-note">起動してから最初に格納したときだけ通知します。</span>
+            </span>
+            <input className="settings-switch" type="checkbox" role="switch" checked={trayNotice} disabled={busyDesktop || !closeToTray}
+              onChange={(event) => setTrayNotice(event.target.checked)} aria-labelledby="settings-notice-label" aria-describedby="settings-notice-note" />
+          </label>
+          <label className="settings-row">
+            <span className="settings-row-text">
+              <span className="settings-row-label" id="settings-autostart-label">Windowsへのサインイン時に起動する</span>
+              <span className="settings-row-note" id="settings-autostart-note">
+                {desktop && !desktop.autostart.available ? "試験用のデータフォルダを使っているため、サインイン時の起動は設定できません。" :
+                  "サインイン時は保管庫をロックしたままタスクトレイで起動し、ウィンドウは開きません。"}
+              </span>
+            </span>
+            <input className="settings-switch" type="checkbox" role="switch" checked={autostart} disabled={saving || desktop === null || !desktop.autostart.available}
+              onChange={(event) => setAutostart(event.target.checked)} aria-labelledby="settings-autostart-label" aria-describedby="settings-autostart-note" />
+          </label>
+          {desktop?.autostart.blocked && autostart && <div className="settings-warning" role="alert">
+            <WarningIcon />
+            <p>Windowsの設定（スタートアップアプリ）で無効になっているため、サインインしても起動しません。</p>
+          </div>}
+        </section>
+        {error && <p className="settings-error" role="alert">{error}</p>}
       </div>
-      <label className="settings-check">
-        <input type="checkbox" checked={summonCompact} disabled={saving || hotkey === null} onChange={(event) => setSummonCompact(event.target.checked)} />
-        呼び出したときはコンパクト表示で開く
-      </label>
-      <p className="vault-tool-note" id="settings-hotkey-note">
-        ほかのアプリを使っているときも、このキーを押すとCIPHER VAULTが手前に出て、検索欄にカーソルが移ります。もう一度押すと元のアプリへ戻ります。ロック中はロック画面を出すだけで、パスワードなどのコピーや表示はしません。
-      </p>
-      {keyProblem && <p className="form-error" role="alert">{keyProblem}</p>}
-      {hotkey && hotkey.shortcut && !hotkey.registered && shortcut === hotkey.shortcut && <p className="settings-warning" role="alert">
-        {hotkey.error ?? "呼び出しキーを登録できませんでした"}。別のキーを選んでください。
-      </p>}
-      <div className="settings-field settings-field--section">
-        <span className="settings-label">タスクトレイ</span>
-        <label className="settings-inline-check">
-          <input type="checkbox" checked={closeToTray} disabled={saving || desktop === null} onChange={(event) => setCloseToTray(event.target.checked)}
-            aria-describedby="settings-tray-note" />
-          {desktop === null && desktopLoadFailed ? "読み込めませんでした" : "ウィンドウを閉じるときはタスクトレイに格納する"}
-        </label>
-      </div>
-      <label className="settings-check">
-        <input type="checkbox" checked={trayNotice} disabled={saving || desktop === null || !closeToTray} onChange={(event) => setTrayNotice(event.target.checked)} />
-        格納したことを通知する（起動してから最初の1回だけ）
-      </label>
-      <label className="settings-check">
-        <input type="checkbox" checked={autostart} disabled={saving || desktop === null || !desktop.autostart.available}
-          onChange={(event) => setAutostart(event.target.checked)} aria-describedby="settings-autostart-note" />
-        Windowsへのサインイン時に起動する
-      </label>
-      <p className="vault-tool-note" id="settings-tray-note">
-        格納中も自動ロックは働きます。完全に終了するには、タスクトレイのアイコンを右クリックするか、「ツール」メニューを開いて、「アプリを終了」を選びます。
-      </p>
-      <p className="vault-tool-note" id="settings-autostart-note">
-        {desktop && !desktop.autostart.available ? "試験用のデータフォルダを使っているため、サインイン時の起動は設定できません。" :
-          "サインイン時は保管庫をロックしたままタスクトレイで起動し、ウィンドウは開きません。"}
-      </p>
-      {desktop?.autostart.blocked && autostart && <p className="settings-warning" role="alert">
-        Windowsの設定（スタートアップアプリ）で無効になっているため、サインインしても起動しません。
-      </p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
-      </div>
-      <footer className="dialog-footer">
-        <button className="btn" type="button" disabled={saving} onClick={() => dialogRef.current?.close()}>キャンセル</button>
-        <button className="btn btn--primary" type="submit" disabled={saving || recording || !changed}>{saving ? "保存しています…" : "保存"}</button>
+      <footer className="dialog-footer dialog-footer--split settings-footer">
+        <span className="dialog-footer-meta">{changed && !saving ? "保存していない変更があります" : ""}</span>
+        <span className="settings-actions">
+          <button className="btn" type="button" disabled={saving} onClick={() => dialogRef.current?.close()}>キャンセル</button>
+          <button className="btn btn--primary" type="submit" disabled={saving || recording || !changed}>{saving ? "保存しています…" : "保存"}</button>
+        </span>
       </footer>
     </form>
   </dialog>;

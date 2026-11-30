@@ -68,6 +68,8 @@ const choose = (page, selector, value) => page.evaluate(`(() => {
 })()`);
 // The tray icon's callback (WM_APP + 1) as Windows sends it with NOTIFYICON_VERSION_4: the event in the
 // low word of lParam, the icon's id in the high word.
+// The settings' switch for closing to the tray.
+const TRAY_SWITCH = '.settings-dialog input[aria-labelledby="settings-tray-label"]';
 const TRAY_DOUBLE_CLICK = [0x8001, 0, (1 << 16) | 0x203];
 const WM_ENDSESSION = 0x16;
 /** Whether a process shows its main window, found by its title among its top-level windows. */
@@ -819,13 +821,14 @@ try {
   await toTray("the open window in the tray");
   writeFileSync(trayFile, "settings");
   await until("the settings from the tray", async () => await backFromTray() && await page.evaluate(`!!document.querySelector(".settings-dialog[open]")`));
-  const trayChecks = `[...document.querySelectorAll(".settings-dialog input[type=checkbox]")].slice(1).map((node) => [node.parentElement.textContent.trim(), node.checked, node.disabled])`;
-  await until("the tray settings read", () => page.evaluate(`!document.querySelector(".settings-inline-check input").disabled`));
+  // The settings are switches named by their item's label.
+  const trayChecks = `[...document.querySelectorAll(".settings-dialog input[type=checkbox]")].slice(1).map((node) => [node.getAttribute("role"), document.getElementById(node.getAttribute("aria-labelledby")).textContent.trim(), node.checked, node.disabled])`;
+  await until("the tray settings read", () => page.evaluate(`!document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
   result.tray.settingsDialog = await page.evaluate(trayChecks);
   assert.deepEqual(result.tray.settingsDialog, [
-    ["ウィンドウを閉じるときはタスクトレイに格納する", true, false],
-    ["格納したことを通知する（起動してから最初の1回だけ）", true, false],
-    ["Windowsへのサインイン時に起動する", false, false]
+    ["switch", "ウィンドウを閉じるときはタスクトレイに格納する", true, false],
+    ["switch", "格納したことを通知する", true, false],
+    ["switch", "Windowsへのサインイン時に起動する", false, false]
   ]);
   await screenshot(page, screenshotDirectory, "tauri-shell-settings-tray");
   // The start at sign-in, turned on through the screen. The e2e build writes the entry it would add to
@@ -942,8 +945,9 @@ try {
 
   // ---- With the tray turned off, closing the window locks the vault, clears this app's copy and exits.
   await menu(page, "ツール", "設定…");
-  await until("the tray settings read", () => page.evaluate(`[...document.querySelectorAll(".settings-dialog input[type=checkbox]")].length === 4 && !document.querySelector(".settings-inline-check input").disabled`));
-  await click(page, ".settings-inline-check input");
+  // Waits for the opening, so the switch read is not the one left from the last time the dialog was open.
+  await until("the tray settings read", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && [...document.querySelectorAll(".settings-dialog input[type=checkbox]")].length === 4 && !document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
+  await click(page, TRAY_SWITCH);
   await click(page, '.settings-dialog button[type="submit"]');
   await until("the close button that quits", () => page.evaluate(`!document.querySelector("dialog[open]") && document.querySelector(".window-control--close").getAttribute("aria-label") === "閉じる"`));
   assert.equal(JSON.parse(readFileSync(prefsFile, "utf8")).closeToTray, false);
