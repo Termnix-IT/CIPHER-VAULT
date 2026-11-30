@@ -45,4 +45,6 @@ export const ExpandIcon = () => <Icon><rect x="3" y="4" width="18" height="16" r
 /** The 表示 menu: a screen, so it is never mistaken for the eye that reveals a secret. */
 export const DisplayIcon = () => <Icon><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M9 20h6M12 16v4" /></Icon>;
 export const BackIcon = () => <Icon><path d="m15 6-6 6 6 6" /></Icon>;
-export const WarningIcon = () => <Icon><path d="M10.3 4.2 2.8 17.5A2 2 0 0 0 4.5 20.5h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z" /><path d="M12 9.5v4.5M12 17.2h.01" /></Icon>;
+export const InfoIcon = () => <Icon><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.8h.01" /></Icon>;
+export const DownloadIcon = () => <Icon><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5" /><path d="M5 19h14" /></Icon>;
+export const WarningIcon = () =><Icon><path d="M10.3 4.2 2.8 17.5A2 2 0 0 0 4.5 20.5h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z" /><path d="M12 9.5v4.5M12 17.2h.01" /></Icon>;

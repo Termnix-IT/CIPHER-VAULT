@@ -169,8 +169,10 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
           <div className="settings-row settings-row--stacked">
             <span className="settings-row-text">
               <span className="settings-row-label" id="settings-hotkey-label">呼び出しキー</span>
+              {/* What the key does, then what it never does: the second line is the security boundary. */}
               <span className="settings-row-note" id="settings-hotkey-note">
-                ほかのアプリを使っているときも、このキーを押すとCIPHER VAULTが手前に出て、検索欄にカーソルが移ります。もう一度押すと元のアプリへ戻ります。ロック中はロック画面を出すだけで、パスワードなどのコピーや表示はしません。
+                <span className="settings-note-line">ほかのアプリを使っているときにこのキーを押すと、CIPHER VAULTが手前に出て、検索欄にカーソルが移ります。もう一度押すと元のアプリへ戻ります。</span>
+                <span className="settings-note-line">ロック中はロック画面を出すだけで、パスワードなどのコピーや表示はしません。</span>
               </span>
             </span>
             <span className="settings-shortcut">
@@ -238,7 +240,7 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
       </div>
       <footer className="dialog-footer dialog-footer--split settings-footer">
         <span className="dialog-footer-meta">{changed && !saving ? "保存していない変更があります" : ""}</span>
-        <span className="settings-actions">
+        <span className="dialog-actions">
           <button className="btn" type="button" disabled={saving} onClick={() => dialogRef.current?.close()}>キャンセル</button>
           <button className="btn btn--primary" type="submit" disabled={saving || recording || !changed}>{saving ? "保存しています…" : "保存"}</button>
         </span>

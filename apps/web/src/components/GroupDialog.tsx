@@ -64,16 +64,16 @@ export function GroupDialog({ entries, groupNames, initialIds, onSubmit, onClose
     <form className="group-dialog-form" onSubmit={(event) => void submit(event)}>
       <header className="vault-tool-heading">
         <h2 id="group-dialog-title">新しいグループ</h2>
-        <button className="icon-btn" type="button" aria-label="閉じる" disabled={busy} onClick={() => dialog.current?.close()}><CloseIcon /></button>
+        <button className="icon-btn" type="button" aria-label="閉じる" data-tooltip="閉じる" disabled={busy} onClick={() => dialog.current?.close()}><CloseIcon /></button>
       </header>
       <div className="dialog-body">
-        <label className="vault-tool-field group-dialog-name">グループ名
+        <label className="vault-tool-field">グループ名
           <input ref={nameInput} name="groupName" autoComplete="off" placeholder="仕事" disabled={busy} value={name} onChange={(event) => setName(event.target.value)} />
         </label>
         <p className={`group-dialog-hint ${nameError ? "form-error" : ""}`} role={nameError ? "alert" : "status"}>
           {nameError || (isExisting ? "既存のグループに追加されます" : "")}
         </p>
-        <p className="dialog-section-label">対象の項目</p>
+        <h3 className="dialog-section-title">対象の項目</h3>
         <div className="search-box">
           <SearchIcon />
           <input className="search-input" type="search" aria-label="項目を検索" placeholder="検索" disabled={busy} value={search}
@@ -91,7 +91,7 @@ export function GroupDialog({ entries, groupNames, initialIds, onSubmit, onClose
       </div>
       <footer className="dialog-footer dialog-footer--split">
         <span className="dialog-footer-meta" role="status">{selected.size}件を選択</span>
-        <div className="group-dialog-actions">
+        <div className="dialog-actions">
           <button className="btn" type="button" disabled={busy} onClick={() => dialog.current?.close()}>キャンセル</button>
           <button className="btn btn--primary" type="submit" disabled={!canSubmit}>{busy ? "追加中…" : isExisting ? "追加" : "作成"}</button>
         </div>

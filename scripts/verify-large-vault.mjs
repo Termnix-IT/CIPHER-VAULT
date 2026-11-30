@@ -92,7 +92,7 @@ async function measure(page, size) {
   result.favoritesOnly = await timed(page, `document.querySelector(".list-meta .favorites-toggle").click()`, `${rows} === ${favorites}`);
   result.favoritesOff = await timed(page, `document.querySelector(".list-meta .favorites-toggle").click()`, `${rows} === ${size}`);
   result.recentOrder = await timed(page, `(() => { const select = document.querySelector(".list-sort"); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "used"); select.dispatchEvent(new Event("change", { bubbles: true })); })()`,
-    `[...document.querySelectorAll(".list-section")].some((node) => node.textContent === "未使用")`);
+    `document.querySelector(".vault-sidebar .entry-list-content")?.dataset.sort === "used" && ${rows} === ${size}`);
   result.groups = await timed(page, menuItem("表示", "グループ別"), `document.querySelectorAll(".group-header").length === ${GROUPS}`);
   result.allAgain = await timed(page, menuItem("表示", "すべて"), `!document.querySelector(".group-header") && ${rows} === ${size}`);
   // Scrolling: the slowest frame while the list moves through its whole length.
@@ -112,7 +112,7 @@ async function measure(page, size) {
   result.openEntry = await timed(page, `${target}.click()`, `document.querySelector(".inspector-title")?.textContent === "合成サービス 0007"`);
   result.editEntry = await timed(page, `[...document.querySelectorAll(".inspector-actions button")].find((node) => node.textContent === "編集").click()`, `!!document.querySelector(".editor-save-btn")`);
   result.saveEntry = await timed(page, `(() => {
-    const input = [...document.querySelectorAll(".editor-field")].find((node) => node.querySelector(".form-label")?.textContent === "ログインID").querySelector("input");
+    const input = [...document.querySelectorAll(".editor-field")].find((node) => node.querySelector(".form-label")?.firstChild?.textContent === "ログインID").querySelector("input");
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "synthetic-user-0007-edited");
     input.dispatchEvent(new Event("input", { bubbles: true }));
     setTimeout(() => document.querySelector(".editor-save-btn").click(), 0);

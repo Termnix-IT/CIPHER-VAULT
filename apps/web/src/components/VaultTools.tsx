@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AuditIssue, SecurityAudit } from "@password-manager/shared/types";
 import { auditVault, exportBackup, restoreBackup } from "../lib/api";
-import { CloseIcon, FileIcon } from "./Icons";
+import { CheckIcon, CloseIcon, FileIcon, InfoIcon, WarningIcon } from "./Icons";
 import { showModalDialog } from "../lib/modal";
 
 const labels: Record<AuditIssue, string> = {
   weak: "推測されやすい", duplicate: "使い回し", oldPassword: "1年以上変更なし",
   missingUrl: "URLなし", staleEntry: "1年以上更新なし"
 };
+// The score counts only these; the others are worth a look but do not make a password unsafe.
 const URGENT: AuditIssue[] = ["weak", "duplicate"];
 const REVIEW: AuditIssue[] = ["oldPassword", "missingUrl", "staleEntry"];
 const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
+type AuditItem = SecurityAudit["items"][number];
+const isUrgent = (item: AuditItem) => item.issues.some((issue) => URGENT.includes(issue));
 
 export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTrigger, onClose }: {
   entryCount: number; disabled: boolean; onRefresh: () => Promise<void>; onSelect: (id: string) => Promise<void>;
@@ -18,6 +21,7 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
   onClose?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const alive = useRef(false);
   const [panel, setPanel] = useState<"audit" | "backup">("audit");
   const [backupTab, setBackupTab] = useState<"export" | "restore">("export");
@@ -58,6 +62,8 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
     if (disabled || busy) return;
     setPanel(next); setBackupTab("export"); setError(""); setMessage(""); setFilter(null); setAudit(null); clearSecrets();
     if (dialog.current) showModalDialog(dialog.current);
+    // The element stays mounted with the last scroll; each opening starts from the top.
+    body.current?.scrollTo(0, 0);
     if (next === "audit") void scan();
   }
 
@@ -94,14 +100,30 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
     });
   }
 
-  const visibleItems = audit?.items.filter((item) => !filter || item.issues.includes(filter)) ?? [];
-  const urgentCount = audit?.items.filter((item) => item.issues.some((issue) => URGENT.includes(issue))).length ?? 0;
-  const filterButton = (issue: AuditIssue) => <button key={issue} type="button" aria-pressed={filter === issue}
-    onClick={() => setFilter(filter === issue ? null : issue)}>
-    <span>{labels[issue]}</span><span className={`audit-count ${audit?.counts[issue] && URGENT.includes(issue) ? "audit-count--urgent" : ""}`}>{audit?.counts[issue]}</span>
-  </button>;
-  const auditSummary = !audit || audit.total === 0 ? ""
-    : urgentCount ? `${audit.total}件中 ${urgentCount}件に直したい点があります` : `${audit.total}件すべて、直したい点はありません`;
+  const urgentItems = audit?.items.filter(isUrgent) ?? [];
+  const reviewItems = audit?.items.filter((item) => !isUrgent(item)) ?? [];
+  const visible = (items: AuditItem[]) => items.filter((item) => !filter || item.issues.includes(filter));
+  const filterChip = (issue: AuditIssue) => {
+    const count = audit?.counts[issue] ?? 0;
+    return <button key={issue} type="button" className="audit-chip" aria-pressed={filter === issue} disabled={count === 0 && filter !== issue}
+      onClick={() => setFilter(filter === issue ? null : issue)}>
+      <span>{labels[issue]}</span><span className={`audit-count ${count && URGENT.includes(issue) ? "audit-count--urgent" : ""}`}>{count}</span>
+    </button>;
+  };
+  const auditRow = (item: AuditItem) => <div className="audit-row" key={item.id}>
+    <div className="audit-row-text">
+      <p className="audit-row-name" title={item.serviceName}>{item.serviceName}</p>
+      <p className="audit-reasons">{[...URGENT, ...REVIEW].filter((issue) => item.issues.includes(issue)).map((issue) =>
+        <span key={issue} className={`audit-reason ${URGENT.includes(issue) ? "audit-reason--urgent" : ""}`}>{URGENT.includes(issue) && <WarningIcon />}{labels[issue]}</span>)}</p>
+    </div>
+    <button className="btn btn--small" type="button" aria-label={`${item.serviceName}を開く`} onClick={() => { dialog.current?.close(); void onSelect(item.id); }}>開く</button>
+  </div>;
+  const auditGroup = (title: string, items: AuditItem[]) => items.length > 0 && <section className="audit-group" aria-label={title}>
+    <h3 className="dialog-section-title">{title}<span className="audit-count"> {items.length}</span></h3>
+    {items.map(auditRow)}
+  </section>;
+  const shownUrgent = visible(urgentItems), shownReview = visible(reviewItems);
+  const checkedAt = audit ? new Date(audit.checkedAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 
   return <>
     {renderTrigger ? renderTrigger(open) : <>
@@ -113,71 +135,89 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
       onClose={() => { clearSecrets(); setAudit(null); onClose?.(); }}>
       <header className="vault-tool-heading">
         <h2 id="vault-tool-title">{panel === "audit" ? "パスワードの点検" : "バックアップ"}</h2>
-        {panel === "backup" && <div className="segmented dialog-tabs" role="tablist" aria-label="バックアップの操作">
-          <button type="button" role="tab" aria-selected={backupTab === "export"} disabled={busy} onClick={() => switchBackupTab("export")}>書き出す</button>
-          <button type="button" role="tab" aria-selected={backupTab === "restore"} disabled={busy} onClick={() => switchBackupTab("restore")}>読み込む</button>
-        </div>}
-        {panel === "audit" && <p className="audit-score"><strong>{audit?.score ?? "—"}</strong><small> / 100</small></p>}
-        <button className="icon-btn" type="button" aria-label="閉じる" disabled={busy} onClick={() => dialog.current?.close()}><CloseIcon /></button>
+        <button className="icon-btn" type="button" aria-label="閉じる" data-tooltip="閉じる" disabled={busy} onClick={() => dialog.current?.close()}><CloseIcon /></button>
       </header>
       {panel === "audit" ? <>
-        {audit && audit.total > 0 ? <div className="audit-panes">
-          <div className="audit-filters">
-            <button type="button" aria-pressed={filter === null} onClick={() => setFilter(null)}>
-              <span>すべて</span><span className="audit-count">{audit.items.length}</span>
-            </button>
-            <p className="audit-filter-label">直したほうがいい</p>
-            <div aria-label="直したほうがいい項目で絞り込み">{URGENT.map(filterButton)}</div>
-            <p className="audit-filter-label">余裕があれば見直す</p>
-            <div aria-label="見直し項目で絞り込み">{REVIEW.map(filterButton)}</div>
-          </div>
-          <div className="audit-results">
-            {visibleItems.map((item) => <div className="audit-row" key={item.id}>
-              <div><div>{item.serviceName}</div><p className="audit-reasons">{item.issues.map((issue) => labels[issue]).join(" · ")}</p></div>
-              <button className="btn btn--small" type="button" onClick={() => { dialog.current?.close(); void onSelect(item.id); }}>開く</button>
-            </div>)}
-            {visibleItems.length === 0 && <p className="audit-empty">{filter ? "当てはまる項目はありません" : "見直す項目はありません"}</p>}
-            <details className="vault-tool-details"><summary>スコアの決め方</summary>
-              <p>推測されやすいパスワードや使い回しが多いほど、点数が下がります。</p>
-              <p>1年以上変更していないパスワード、URLなし、1年以上更新していない項目は、点数に影響しません。</p>
-              {audit.unknownPasswordAgeCount > 0 && <p>パスワードを変えた日がわからない項目が{audit.unknownPasswordAgeCount}件あります。次に変えた日から記録します。</p>}
-              <p>流出したパスワードかどうかは確認していません。100点でも安全とは限りません。</p>
-            </details>
-          </div>
-        </div> : <div className="dialog-body">
-          <p className="vault-tool-note">{busy ? "点検しています…" : audit ? "項目を保存すると点検できます" : ""}</p>
-          {error && <p role="alert" className="form-error">{error}</p>}
-        </div>}
+        <div className="dialog-body" ref={body}>
+          {!audit ? <p className="dialog-busy" role="status">{busy && <><span className="spinner" aria-hidden="true" />点検しています…</>}</p>
+            : audit.total === 0 ? <p className="dialog-lead">項目を保存すると点検できます。</p>
+            : <>
+              <div className={`audit-summary ${urgentItems.length ? "audit-summary--attention" : ""}`}>
+                <div className="audit-gauge">
+                  <svg viewBox="0 0 40 40" aria-hidden="true">
+                    <circle className="audit-gauge-track" cx="20" cy="20" r="17" strokeWidth="3" />
+                    <circle className="audit-gauge-value" cx="20" cy="20" r="17" strokeWidth="3" pathLength="100" strokeDashoffset={100 - (audit.score ?? 0)} />
+                  </svg>
+                  <p className="audit-score"><span className="sr-only">スコア</span><strong>{audit.score ?? "—"}</strong><small>/ 100</small></p>
+                </div>
+                <div>
+                  <p className="audit-verdict">{urgentItems.length ? `${urgentItems.length}件に直したい点があります` : "直したい点はありません"}</p>
+                  <p className="audit-verdict-note">
+                    {audit.total}件を点検しました。{reviewItems.length ? `${urgentItems.length ? "ほかに" : ""}${reviewItems.length}件に、余裕があれば見直したい点があります。` : ""}
+                  </p>
+                </div>
+              </div>
+              {audit.items.length > 0 ? <>
+                <div className="audit-filters" role="group" aria-label="点検結果の絞り込み">
+                  <div className="audit-filter-group"><span className="audit-filter-label">直したほうがいい</span><div className="audit-chips">{URGENT.map(filterChip)}</div></div>
+                  <div className="audit-filter-group"><span className="audit-filter-label">余裕があれば見直す</span><div className="audit-chips">{REVIEW.map(filterChip)}</div></div>
+                </div>
+                {auditGroup("直したほうがいい", shownUrgent)}
+                {auditGroup("余裕があれば見直す", shownReview)}
+                {shownUrgent.length + shownReview.length === 0 && <p className="dialog-lead">当てはまる項目はありません</p>}
+              </> : <p className="audit-empty"><CheckIcon />見直す項目はありません</p>}
+              <details className="vault-tool-details"><summary>スコアの決め方</summary>
+                <p>推測されやすいパスワードや使い回しが多いほど、点数が下がります。</p>
+                <p>1年以上変更していないパスワード、URLのない項目、1年以上更新していない項目は、点数に影響しません。</p>
+                {audit.unknownPasswordAgeCount > 0 && <p>パスワードを変えた日がわからない項目が{audit.unknownPasswordAgeCount}件あります。次に変えた日から記録します。</p>}
+                <p>流出したパスワードかどうかは確認していません。100点でも安全とは限りません。</p>
+              </details>
+            </>}
+          {error && <p role="alert" className="settings-error">{error}</p>}
+        </div>
         <footer className="dialog-footer dialog-footer--split">
-          <span className="dialog-footer-meta">{audit ? `${new Date(audit.checkedAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} に点検${auditSummary && ` · ${auditSummary}`}` : ""}</span>
+          <span className="dialog-footer-meta">{audit ? `${checkedAt} に点検` : ""}</span>
           <button className="btn" type="button" disabled={busy} onClick={() => void scan()}>もう一度点検</button>
         </footer>
       </> : <>
-        <div className="dialog-body">
-          {backupTab === "export" ? <form id="backup-export" onSubmit={(event) => { event.preventDefault(); void saveBackup(); }}>
-            <label className="vault-tool-field">バックアップ用パスワード
-              <input type="password" autoComplete="new-password" minLength={12} maxLength={1024} required disabled={busy} placeholder="12文字以上"
-                value={passphrase} onChange={(event) => setPassphrase(event.target.value)} /></label>
-            <label className="vault-tool-field">もう一度入力
-              <input type="password" autoComplete="new-password" maxLength={1024} required disabled={busy}
-                value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
-            <p className="vault-tool-note">読み込むときに必要です。ファイルとは別の場所に控えてください。</p>
-          </form> : entryCount > 0 ? <p className="vault-tool-note">読み込めるのは、項目が1件もない保管庫だけです。</p>
-            : <form id="backup-restore" onSubmit={(event) => { event.preventDefault(); void restore(); }}>
-              <label className="file-drop">
-                <FileIcon />{file ? file.name : ".cvault ファイルを選ぶ"}
-                <input ref={fileInput} type="file" accept=".cvault" disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
-              </label>
-              <label className="vault-tool-field">バックアップ用パスワード
-                <input type="password" autoComplete="off" maxLength={1024} required disabled={busy}
-                  value={restorePassphrase} onChange={(event) => setRestorePassphrase(event.target.value)} /></label>
-            </form>}
-          {busy && <p className="vault-tool-status" role="status">処理しています…</p>}
-          {message && <p role="status" className="vault-tool-message">{message}</p>}
-          {error && <p role="alert" className="form-error">{error}</p>}
+        <div className="dialog-body" ref={body}>
+          <div className="segmented backup-tabs" role="tablist" aria-label="バックアップの操作">
+            <button type="button" role="tab" aria-selected={backupTab === "export"} disabled={busy} onClick={() => switchBackupTab("export")}>書き出す</button>
+            <button type="button" role="tab" aria-selected={backupTab === "restore"} disabled={busy} onClick={() => switchBackupTab("restore")}>読み込む</button>
+          </div>
+          <div className="backup-panel">
+            {backupTab === "export" ? <>
+              <p className="dialog-lead">すべての項目を、パスワードで暗号化した1つの .cvault ファイルに保存します。</p>
+              <form id="backup-export" className="dialog-form" onSubmit={(event) => { event.preventDefault(); void saveBackup(); }}>
+                <label className="vault-tool-field">バックアップ用パスワード
+                  <input type="password" autoComplete="new-password" minLength={12} maxLength={1024} required disabled={busy} placeholder="12文字以上"
+                    aria-describedby="backup-passphrase-note" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} /></label>
+                <p className="field-note" id="backup-passphrase-note">読み込むときに必要です。ファイルとは別の場所に控えてください。</p>
+                <label className="vault-tool-field">もう一度入力
+                  <input type="password" autoComplete="new-password" maxLength={1024} required disabled={busy}
+                    value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+              </form>
+            </> : entryCount > 0 ? <div className="dialog-notice" role="note">
+              <InfoIcon />
+              <p><strong>読み込めるのは、項目が1件もない保管庫だけです。</strong>今の保管庫には{entryCount}件の項目があるため、読み込めません。</p>
+            </div> : <>
+              <p className="dialog-lead">書き出した .cvault ファイルから、すべての項目を読み込みます。</p>
+              <form id="backup-restore" className="dialog-form" onSubmit={(event) => { event.preventDefault(); void restore(); }}>
+                <label className={`file-drop ${file ? "file-drop--chosen" : ""}`}>
+                  <FileIcon />{file ? file.name : ".cvault ファイルを選ぶ"}
+                  <input ref={fileInput} type="file" accept=".cvault" disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+                </label>
+                <label className="vault-tool-field">バックアップ用パスワード
+                  <input type="password" autoComplete="off" maxLength={1024} required disabled={busy}
+                    value={restorePassphrase} onChange={(event) => setRestorePassphrase(event.target.value)} /></label>
+              </form>
+            </>}
+            {busy && <p className="dialog-busy" role="status"><span className="spinner" aria-hidden="true" />処理しています…</p>}
+            {message && <p role="status" className="dialog-result dialog-result--done"><CheckIcon /><span>{message}</span></p>}
+            {error && <p role="alert" className="dialog-result dialog-result--error"><WarningIcon /><span>{error}</span></p>}
+          </div>
         </div>
-        <footer className="dialog-footer dialog-footer--split">
-          <span className="dialog-footer-meta">{backupTab === "export" ? "すべての項目を、1つのファイルに暗号化して保存します" : ""}</span>
+        <footer className="dialog-footer">
           {backupTab === "export"
             ? <button className="btn btn--primary" type="submit" form="backup-export" disabled={busy}>{entryCount}件を書き出す</button>
             : <button className="btn btn--primary" type="submit" form="backup-restore" disabled={busy || entryCount > 0 || !file || restorePassphrase.length < 12}>読み込む</button>}

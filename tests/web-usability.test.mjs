@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { byLastUsed, loginIdOf, matchesSearch, primarySecretOf, sectionLabel, sections, sortFor } from "../apps/web/src/lib/entry-list.ts";
+import { byLastUsed, byName, byUpdated, loginIdOf, matchesSearch, primarySecretOf, sortFor } from "../apps/web/src/lib/entry-list.ts";
 import { GLOBAL_SHORTCUT_FORM, GLOBAL_SHORTCUT_IN_APP, globalShortcutOf, shortcutOf } from "../apps/web/src/lib/shortcuts.ts";
 
 const summary = (serviceName, extra = {}) => ({ id: serviceName, serviceName, loginId: `${serviceName}-id`, tags: [], updatedAt: "2026-01-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z", ...extra });
@@ -22,8 +22,13 @@ test("recent use orders by the last use, and entries never used follow by name",
   const items = [summary("b"), summary("c", { lastUsedAt: "2026-03-20T00:00:00.000Z" }), summary("a"), summary("d", { lastUsedAt: "2026-04-01T00:00:00.000Z" })];
   assert.deepEqual([...items].sort(byLastUsed).map((item) => item.serviceName), ["d", "c", "a", "b"]);
   assert.equal(sortFor("used"), byLastUsed);
-  const now = Date.parse("2026-04-01T12:00:00.000Z");
-  assert.deepEqual(sections([...items].sort(byLastUsed), sectionLabel("used", now)).map(([label, list]) => `${label}:${list.length}`), ["24時間以内:1", "30日以内:1", "未使用:2"]);
+});
+
+test("the name order mixes kana, Latin letters and digits the way the list has always shown them", () => {
+  const names = ["さくら", "Zoom", "あおぞら", "10件目", "2件目", "apple", "カード"];
+  assert.deepEqual(names.map((name) => summary(name)).sort(byName).map((item) => item.serviceName), ["2件目", "10件目", "apple", "Zoom", "あおぞら", "カード", "さくら"]);
+  assert.equal(sortFor("name"), byName);
+  assert.equal(sortFor("updated"), byUpdated);
 });
 
 test("the search never looks at secrets", () => {

@@ -91,7 +91,7 @@ async function type(page, selector, text) {
   assert.equal(await page.evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); if (!input) return false; input.focus(); input.select(); return true; })()`), true, `${selector} is on screen`);
   await page.send("Input.insertText", { text });
 }
-const field = (label) => `[...document.querySelectorAll(".editor-field")].find((node) => node.querySelector(".form-label")?.textContent === ${JSON.stringify(label)})?.querySelector("input, textarea")`;
+const field = (label) => `[...document.querySelectorAll(".editor-field")].find((node) => node.querySelector(".form-label")?.firstChild?.textContent === ${JSON.stringify(label)})?.querySelector("input, textarea")`;
 async function fill(page, label, text) {
   assert.equal(await page.evaluate(`(() => { const input = ${field(label)}; if (!input) return false; input.focus(); input.select(); return true; })()`), true, `the field ${label} is on screen`);
   await page.send("Input.insertText", { text });
@@ -928,7 +928,8 @@ try {
 
   result.windowTitle = powershell(`(Get-Process -Id ${child.pid}).MainWindowTitle`);
   assert.equal(result.windowTitle, "CIPHER VAULT");
-  result.windowCount = Number(powershell(`@(Get-Process -Name cipher-vault -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }).Count`));
+  // Only this run's app counts: an installed CIPHER VAULT may be open alongside the test.
+  result.windowCount = Number(powershell(`@(Get-Process -Name cipher-vault -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -eq '${path.resolve(exe).replaceAll("'", "''")}' }).Count`));
   assert.equal(result.windowCount, 1, "window.open must not have opened a window");
   result.webviewSettings = events.find((event) => event.startsWith("webview-settings "));
   assert.equal(result.webviewSettings, "webview-settings autofill=false autosave=false accelerators=false");

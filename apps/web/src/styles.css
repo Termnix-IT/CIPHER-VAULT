@@ -75,6 +75,11 @@ button:disabled { cursor: default; }
 .mono { font-family: var(--font-mono); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* One scrollbar everywhere: thin and quiet, and a step brighter while the pointer is over what it scrolls.
+   The color is inherited, so each scrolling area only needs the hover rule. */
+* { scrollbar-width: thin; }
+html { scrollbar-color: var(--border-strong) transparent; }
+:is(.entry-list, .editor-scroll, .dialog-body, .group-pick-list, .entry-menu-groups, .icon-picker-grid, .compact-list):hover { scrollbar-color: var(--text-faint) transparent; }
 
 /* =============================
    CONTROLS
@@ -193,9 +198,11 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .entry-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .entry-menu-add svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-dim); transform: rotate(-90deg); transition: transform 120ms ease; }
 .entry-menu-add[aria-expanded="true"] svg { transform: none; }
-.entry-menu-groups { max-height: 200px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
-.entry-menu-delete { color: var(--text-dim); }
-.entry-menu-delete:hover:not(:disabled), .entry-menu-delete:focus-visible { color: var(--danger); background: var(--danger-soft); }
+.entry-menu-groups { max-height: 200px; overflow-y: auto; }
+.entry-menu-delete, .app-menu-item--danger { color: var(--text-dim); }
+.entry-menu-delete:hover:not(:disabled), .entry-menu-delete:focus-visible,
+.app-menu-item--danger:hover:not(:disabled), .app-menu-item--danger:focus-visible { color: var(--danger); background: var(--danger-soft); }
+.app-menu-item--danger:disabled { color: var(--text-faint); }
 
 .status-shell { flex: 1; display: flex; align-items: center; justify-content: center; gap: 12px; flex-direction: column; color: var(--text-dim); }
 
@@ -284,14 +291,14 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .list-sort { height: 24px; padding: 0 4px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-dim); font-size: 11px; cursor: pointer; }
 .list-sort:hover { color: var(--text); background: var(--raised); }
 .list-sort option { background: var(--raised); color: var(--text); }
+/* The compact view's headings (お気に入り, 最近使用, そのほか). The normal list is one run of rows in every order. */
 .list-section {
   position: sticky; top: 0; z-index: 2; height: 24px; padding: 0 12px; display: flex; align-items: center;
   background: var(--surface); border-bottom: 1px solid var(--border-subtle); color: var(--text-faint); font-size: 11px;
 }
 
 .entry-list { flex: 1; min-height: 0; overflow-y: auto; }
-.entry-list, .editor-scroll, .dialog-body, .app-info-update { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
-.entry-list-content { position: relative; }
+.entry-list-content { position: relative; padding-block: 4px; }
 .entry-highlight {
   position: absolute; z-index: 0; top: 0; left: 0; right: 0; background: var(--selected); pointer-events: none;
   transition: transform 180ms var(--ease), height 180ms var(--ease);
@@ -301,17 +308,19 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 12px;
   position: relative; z-index: 1; border: 0; background: transparent; text-align: left; transition: background 120ms ease;
 }
-.entry-row:hover:not(:disabled) { background: var(--hover); }
+/* The pointer's row is a quieter step than the chosen one, so the two never read alike. */
+.entry-row:hover:not(:disabled) { background: color-mix(in srgb, var(--hover) 75%, transparent); }
 .entry-row:focus-visible { outline-offset: -2px; }
 .entry-row--active, .entry-row--active:hover:not(:disabled) { background: var(--selected); }
 .entry-row--menu:not(.entry-row--active) { background: var(--hover); }
 .entry-row--active .entry-name { font-weight: 500; }
+.entry-row--active .entry-login { color: var(--text); }
 .entry-badge {
-  width: 24px; height: 24px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
-  border-radius: var(--radius); background: var(--raised); color: var(--text-dim); font-size: 11px; font-weight: 500;
+  width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius); background: var(--raised); color: var(--text-dim); font-size: 12px; font-weight: 500;
 }
 .entry-row--active .entry-badge:not(.entry-badge--colored, .entry-badge--image) { background: var(--selected-badge); color: #fff; }
-.entry-badge svg { width: 15px; height: 15px; }
+.entry-badge svg { width: 16px; height: 16px; }
 .entry-badge--colored { background: color-mix(in srgb, var(--icon-color) 18%, var(--raised)); color: var(--icon-color); }
 .entry-row--active .entry-badge--colored { box-shadow: 0 0 0 1px color-mix(in srgb, var(--icon-color) 45%, transparent); }
 .entry-badge--image { overflow: hidden; background: var(--raised); }
@@ -332,6 +341,9 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .group-header-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-header-count { font-family: var(--font-mono); }
 .empty-state-text { padding: 16px; color: var(--text-dim); font-size: 13px; }
+/* An empty list says why it is empty and offers the one way back. */
+.list-empty { padding: 16px 12px; display: grid; justify-items: start; gap: 12px; color: var(--text-dim); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; word-break: auto-phrase; }
+.list-empty .btn { height: 28px; font-size: 12px; }
 /* On a wide window the detail's content stops at 760px from the list instead of stretching across it;
    the right padding takes the rest, so the borders still run the pane's full width. */
 .vault-detail { --detail-pad-right: max(24px, calc(100% - 736px)); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
@@ -346,9 +358,17 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .inspector-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 600; line-height: 1.35; color: var(--text-strong); }
 .inspector-meta { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
 .inspector-saved { margin-left: 8px; color: var(--success); }
-.inspector-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 32px; text-align: center; }
-.inspector-empty h2 { font-size: 18px; font-weight: 500; }
-.inspector-empty p { color: var(--text-dim); font-size: 13px; }
+/* Nothing open: a quiet mark, what the pane is for, and the two ways in. Placed a little above the middle. */
+.inspector-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 32px 64px; text-align: center; }
+.inspector-empty-mark {
+  width: 44px; height: 44px; margin-bottom: 20px; display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-lg); background: var(--surface); color: var(--text-faint);
+}
+.inspector-empty-mark svg { width: 22px; height: 22px; }
+.inspector-empty h2 { color: var(--text-strong); font-size: 15px; font-weight: 600; line-height: 1.6; }
+.inspector-empty p { max-width: 360px; margin-top: 6px; color: var(--text-dim); font-size: 13px; line-height: 1.7; word-break: auto-phrase; }
+.inspector-empty-actions { margin-top: 24px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.kbd-hint { margin-left: 4px; color: var(--text-dim); font: 11px var(--font-mono); }
 
 /* =============================
    ENTRY EDITOR
@@ -356,7 +376,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
    ============================= */
 .entry-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .editor-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px var(--detail-pad-right) 24px 24px; }
-.type-tabs-row { height: 48px; display: flex; align-items: center; }
+.type-tabs-row { height: 48px; margin-bottom: 4px; display: flex; align-items: center; }
 /* The third column holds two 32px buttons, the copy button always at the right edge. */
 .editor-field, .entry-view-field {
   display: grid; grid-template-columns: 96px minmax(0, 1fr) 72px; align-items: center;
@@ -364,6 +384,12 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 }
 .editor-field .form-label, .entry-view-field dt { font-size: 12px; color: var(--text-dim); }
 .editor-field:focus-within .form-label { color: var(--accent); }
+/* While editing, the inputs draw their own edges; the rows keep their height but drop the lines between them. */
+.entry-editor--editing .editor-field { border-bottom-color: transparent; }
+/* 必須 follows the name, and moves under it when the label column is too narrow for both. */
+.editor-field .form-label:has(.form-required) { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; padding-right: 8px; }
+.form-required { color: var(--text-dim); font-size: 11px; white-space: nowrap; }
+.editor-field:focus-within .form-required { color: inherit; opacity: .8; }
 .field-actions { display: flex; justify-content: flex-end; gap: 4px; }
 .field-actions .icon-btn:focus-visible { outline-offset: -2px; }
 .entry-view-field dd { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--text); }
@@ -441,7 +467,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .icon-picker-color:hover:not(:disabled) { border-color: var(--border-strong); }
 .icon-picker-color[aria-checked="true"] { border-color: var(--text); }
 .icon-picker-search { flex: none; }
-.icon-picker-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; max-height: 148px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.icon-picker-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; max-height: 148px; overflow-y: auto; }
 .icon-picker-grid .icon-picker-note { grid-column: 1 / -1; }
 .icon-picker-symbol { height: 34px; display: flex; align-items: center; justify-content: center; padding: 0; border: 1px solid transparent; border-radius: var(--radius); background: transparent; }
 .icon-picker-symbol:hover:not(:disabled) { background: var(--hover); }
@@ -460,7 +486,11 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   border: 1px solid var(--border-strong); border-radius: 8px; background: var(--raised); font-size: 13px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, .35); animation: toast-in 160ms var(--ease) both; pointer-events: auto;
 }
+.toast { gap: 8px; }
+.toast-icon { width: 16px; height: 16px; flex-shrink: 0; }
+.toast-icon svg { display: block; width: 16px; height: 16px; }
 .toast--error { border-color: rgba(229, 117, 125, .5); color: var(--danger); }
+.toast--notice .toast-icon { color: var(--success); }
 /* The copy notice stays for the whole clear-out delay, so it must never block the fields under it. */
 .toast--copy { display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .copy-ring { width: 16px; height: 16px; flex-shrink: 0; transform: rotate(-90deg); fill: none; stroke-width: 2; }
@@ -471,15 +501,18 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 
 /* =============================
    DIALOGS
+   The tools and the settings share one frame: the same size and place, a head with the title and the
+   close button, a body that scrolls on its own, and a foot with the actions on the right, so moving
+   from one to another never moves the close button or the main action. What each body holds is its
+   own. The head and the foot show an edge only while the body scrolls under them. The questions asked
+   with askConfirm keep the same head and foot in a smaller frame.
    ============================= */
-/* Fixed frames so a dialog never resizes while its state changes; only the body scrolls.
-   Each frame is sized for its largest state, and values sit in label-left rows like the entry editor. */
 .vault-tool-dialog, .app-info-dialog {
-  --tool-label: 168px;
-  color-scheme: dark; margin: auto; width: min(480px, calc(100vw - 32px)); height: min(288px, calc(100vh - 48px));
-  padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+  color-scheme: dark; margin: auto; width: min(600px, calc(100vw - 32px)); height: min(640px, calc(100vh - 38px - 24px));
+  padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg);
   background: var(--surface); color: var(--text); overflow: hidden;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, .5);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .45);
+  timeline-scope: --dialog-scroll;
   opacity: 0; transform: scale(.97) translateY(4px);
   transition: opacity 120ms ease, transform 120ms ease, overlay 120ms allow-discrete, display 120ms allow-discrete;
 }
@@ -493,109 +526,192 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .vault-tool-dialog[open], .app-info-dialog[open] { position: fixed; inset: 38px 0 0; z-index: 50; max-height: calc(100vh - 38px - 16px); }
 .modal-backdrop { position: fixed; inset: 38px 0 0; z-index: 40; background: rgba(5, 6, 8, .72); animation: modal-backdrop-in 180ms ease; }
 @keyframes modal-backdrop-in { from { background: rgba(5, 6, 8, 0); } }
-.audit-dialog { width: min(720px, calc(100vw - 32px)); height: min(480px, calc(100vh - 48px)); }
-.vault-maintenance-dialog { --tool-label: 208px; width: min(540px, calc(100vw - 32px)); height: min(420px, calc(100vh - 48px)); }
-.group-dialog { --tool-label: 72px; width: min(560px, calc(100vw - 32px)); height: min(600px, calc(100vh - 48px)); }
+
+.vault-tool-heading {
+  height: 56px; flex-shrink: 0; padding: 0 12px 0 24px; display: flex; align-items: center; gap: 12px;
+  border-bottom: 1px solid transparent;
+}
+.vault-tool-heading h2 {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 15px; font-weight: 600; color: var(--text-strong); letter-spacing: .02em;
+}
+.vault-tool-heading > .icon-btn { margin-left: auto; }
+.dialog-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 24px; scroll-timeline: --dialog-scroll y; }
+.dialog-footer {
+  min-height: 64px; flex-shrink: 0; padding: 12px 24px; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  border-top: 1px solid transparent;
+}
+@keyframes dialog-edge-in { from { border-color: transparent; } to { border-color: var(--border); } }
+@keyframes dialog-edge-out { from { border-color: var(--border); } to { border-color: transparent; } }
+.vault-tool-heading { animation: dialog-edge-in linear both; animation-timeline: --dialog-scroll; animation-range: 0 16px; }
+.dialog-footer { animation: dialog-edge-out linear both; animation-timeline: --dialog-scroll; animation-range: calc(100% - 16px) 100%; }
+/* Without the animation the edges stay, faint, as the only sign of what scrolls. */
+@media (prefers-reduced-motion: reduce) { .vault-tool-heading, .dialog-footer { border-color: var(--border-subtle); } }
+.dialog-footer .btn { height: 32px; padding: 0 16px; font-size: 13px; }
+.dialog-footer .btn--primary, .dialog-footer .btn--danger { min-width: 88px; }
+/* Nothing to do yet reads as a resting button, not a faded call to action. */
+.dialog-footer .btn--primary:disabled { opacity: 1; border-color: var(--border); background: var(--raised); color: var(--text-faint); box-shadow: none; }
+.dialog-footer--split { justify-content: space-between; gap: 24px; }
+.dialog-footer-meta { min-width: 0; font-size: 12px; line-height: 1.55; color: var(--text-dim); word-break: auto-phrase; }
+/* A two-sentence note breaks between its sentences rather than inside one. */
+.dialog-footer-meta > span { display: inline-block; }
+.dialog-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+/* The pieces the bodies share: a section title, a lead, fields named above their input, notes and notices. */
+.dialog-section-title, .settings-section-title { margin-bottom: 16px; font-size: 12px; font-weight: 600; color: var(--text-dim); letter-spacing: .04em; }
+.dialog-lead { color: var(--text-dim); font-size: 13px; line-height: 1.7; word-break: auto-phrase; }
+.dialog-form { display: grid; gap: 20px; }
+.vault-tool-field { display: grid; gap: 8px; color: var(--text); font-size: 13px; font-weight: 500; line-height: 1.5; }
+.vault-tool-field input:not([type="checkbox"], [type="file"]) {
+  width: 100%; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--raised); color: var(--text); font-size: 14px; font-weight: 400; transition: border-color 120ms ease;
+}
+.vault-tool-field input:not([type="checkbox"], [type="file"]):hover:not(:disabled) { border-color: var(--border-strong); }
+.vault-tool-field input:not([type="checkbox"], [type="file"]):focus { outline: none; border-color: var(--accent); }
+.vault-tool-field input::placeholder { color: var(--text-faint); }
+.vault-tool-field:focus-within { color: var(--accent); }
+.vault-tool-field input:disabled { opacity: .6; }
+/* A field's note sits close under it, inside the form's wider spacing. */
+.dialog-form .field-note { margin-top: -12px; }
+.field-note { color: var(--text-dim); font-size: 12px; line-height: 1.65; word-break: auto-phrase; }
+/* Notices are set apart from the notes by an icon and a tint, without a frame. */
+.dialog-notice, .settings-warning {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; padding: 10px 12px;
+  border-radius: var(--radius); background: var(--raised); color: var(--text); font-size: 12px; line-height: 1.65; word-break: auto-phrase;
+}
+.dialog-notice svg, .settings-warning svg { width: 16px; height: 16px; margin-top: 2px; color: var(--text-dim); }
+.dialog-notice strong, .settings-warning strong { display: block; margin-bottom: 2px; font-weight: 500; }
+.settings-warning, .dialog-notice--warning { background: color-mix(in srgb, var(--warning) 9%, transparent); }
+.settings-warning svg, .settings-warning strong, .dialog-notice--warning svg, .dialog-notice--warning strong { color: var(--warning); }
+.dialog-notice--danger { background: var(--danger-soft); }
+.dialog-notice--danger svg, .dialog-notice--danger strong { color: var(--danger); }
+/* The result of an action: a check for done, the danger color for a failure. */
+.dialog-result { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; font-size: 13px; line-height: 1.6; word-break: auto-phrase; }
+.dialog-result svg { width: 16px; height: 16px; margin-top: 3px; }
+.dialog-result--done { color: var(--text); }
+.dialog-result--done svg { color: var(--success); }
+.dialog-result--error { color: var(--danger); }
+.dialog-busy { display: flex; align-items: center; gap: 10px; color: var(--text-dim); font-size: 13px; }
+.spinner { width: 18px; height: 18px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 800ms linear infinite; flex-shrink: 0; }
+.dialog-busy .spinner, .update-status-icon .spinner { width: 16px; height: 16px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.vault-tool-details { font-size: 12px; color: var(--text-dim); }
+.vault-tool-details summary { width: fit-content; cursor: pointer; line-height: 32px; list-style: none; }
+.vault-tool-details summary:hover { color: var(--text); }
+.vault-tool-details summary::-webkit-details-marker { display: none; }
+.vault-tool-details summary::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 10px 2px 2px;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 120ms ease;
+}
+.vault-tool-details[open] summary::before { transform: rotate(45deg); }
+.vault-tool-details p { margin-top: 4px; line-height: 1.65; word-break: auto-phrase; }
+
+/* The questions asked with askConfirm (lib/confirm.ts): the same head and foot, as tall as the message. */
+.confirm-dialog { width: min(420px, calc(100vw - 32px)); height: fit-content; }
+.confirm-dialog-message { padding: 0 24px 4px; color: var(--text); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; word-break: auto-phrase; }
+.confirm-dialog .dialog-footer { min-height: 0; padding: 20px 24px; }
+
+/* ---- Version and updates: the app first, then where its updates stand. */
+.about-hero { display: flex; align-items: center; gap: 16px; padding: 8px 0 28px; }
+.about-icon { width: 56px; height: 56px; flex-shrink: 0; }
+.about-name { color: var(--text-strong); font-size: 20px; font-weight: 600; letter-spacing: .08em; line-height: 1.3; }
+.about-version { margin-top: 2px; color: var(--text-dim); font-size: 13px; }
+.about-version .mono { margin-left: 6px; color: var(--text); }
+.update-status { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 12px; padding-top: 24px; border-top: 1px solid var(--border-subtle); }
+.update-status-icon { display: flex; height: 24px; align-items: center; color: var(--text-dim); }
+.update-status-icon svg { width: 20px; height: 20px; }
+.update-status--done .update-status-icon { color: var(--success); }
+.update-status--new .update-status-icon { color: var(--accent); }
+.update-status--error .update-status-icon { color: var(--danger); }
+.update-status-title { color: var(--text-strong); font-size: 15px; font-weight: 600; line-height: 1.6; }
+.update-status--error .update-status-title { color: var(--danger); }
+.update-status-note { margin-top: 4px; color: var(--text-dim); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; word-break: auto-phrase; }
+.update-progress { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
+.update-progress progress { flex: 1; min-width: 0; height: 4px; appearance: none; border: 0; border-radius: 2px; background: var(--raised); overflow: hidden; }
+.update-progress progress::-webkit-progress-bar { background: var(--raised); }
+.update-progress progress::-webkit-progress-value { background: var(--accent); transition: width 240ms var(--ease); }
+.update-progress .mono { width: 40px; text-align: right; color: var(--text-dim); font-size: 12px; }
+.about-section { margin-top: 28px; }
+.about-notes { color: var(--text); white-space: pre-wrap; font: 13px/1.75 var(--font-ui); overflow-wrap: anywhere; }
+.about-dialog-error { margin-top: 20px; }
+
+/* ---- The audit: the score and what it means, then what to fix, the serious problems first. */
+.audit-summary { display: flex; align-items: center; gap: 20px; padding: 8px 0 24px; }
+.audit-gauge { position: relative; width: 88px; height: 88px; flex-shrink: 0; }
+.audit-gauge svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.audit-gauge circle { fill: none; }
+.audit-gauge-track { stroke: var(--raised); }
+.audit-gauge-value { stroke: var(--accent); stroke-dasharray: 100; transition: stroke-dashoffset 600ms var(--ease); }
+.audit-summary--attention .audit-gauge-value { stroke: var(--warning); }
+.audit-score { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
+.audit-score strong { color: var(--text-strong); font: 600 26px var(--font-mono); }
+.audit-score small { margin-top: 5px; color: var(--text-dim); font: 11px var(--font-mono); }
+.audit-verdict { color: var(--text-strong); font-size: 15px; font-weight: 600; line-height: 1.6; }
+.audit-verdict-note { margin-top: 4px; color: var(--text-dim); font-size: 12px; line-height: 1.65; word-break: auto-phrase; }
+.audit-filters { display: grid; gap: 10px; padding-bottom: 24px; }
+.audit-filter-group { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: start; column-gap: 12px; }
+.audit-filter-label { color: var(--text-dim); font-size: 12px; line-height: 28px; }
+.audit-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.audit-chip {
+  height: 28px; padding: 0 10px; display: inline-flex; align-items: center; gap: 8px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: transparent; color: var(--text); font-size: 12px; white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.audit-chip:hover:not(:disabled) { background: var(--hover); }
+.audit-chip[aria-pressed="true"] { background: var(--selected); border-color: var(--border-strong); color: var(--text-strong); }
+.audit-chip:disabled { color: var(--text-dim); border-color: var(--border-subtle); }
+.audit-chip:disabled .audit-count { color: var(--text-faint); }
+.audit-count { font-family: var(--font-mono); color: var(--text-dim); }
+.audit-count--urgent { color: var(--warning); }
+.audit-group + .audit-group { margin-top: 24px; }
+.audit-group .dialog-section-title { margin-bottom: 4px; }
+.audit-row { min-height: 52px; padding: 8px 0; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--border-subtle); }
+.audit-row-text { flex: 1; min-width: 0; }
+.audit-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-strong); font-size: 13px; }
+.audit-reasons { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 2px; font-size: 12px; line-height: 1.5; }
+.audit-reason { color: var(--text-dim); }
+.audit-reason--urgent { display: inline-flex; align-items: center; gap: 4px; color: var(--warning); font-weight: 500; }
+.audit-reason--urgent svg { width: 12px; height: 12px; flex-shrink: 0; }
+.audit-row .btn { height: 28px; }
+.audit-empty { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; padding: 4px 0 8px; color: var(--text-dim); font-size: 13px; }
+.audit-empty svg { width: 16px; height: 16px; margin-top: 3px; color: var(--success); }
+.audit-dialog .vault-tool-details { margin-top: 24px; }
+
+/* ---- Backup: choose to save or to read, then fill in what that needs. */
+.backup-tabs { margin: 4px 0 24px; }
+.backup-tabs button { padding: 0 20px; }
+.backup-panel { display: grid; gap: 20px; }
+.file-drop {
+  position: relative; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 64px; padding: 12px 16px;
+  border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); color: var(--text-dim); font-size: 13px; font-weight: 400; cursor: pointer;
+  overflow-wrap: anywhere; transition: border-color 120ms ease, color 120ms ease;
+}
+.file-drop:hover, .file-drop:focus-within { border-color: var(--accent); color: var(--text); }
+.file-drop--chosen { border-style: solid; border-color: var(--border); color: var(--text); font-family: var(--font-mono); font-size: 12px; }
+.file-drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.file-drop svg { width: 18px; height: 18px; flex-shrink: 0; }
+
+/* ---- Master password change and emptying the vault: the current password, then the new ones by purpose. */
+.maintenance-fields { display: grid; gap: 12px; }
+.maintenance-group-start { margin-top: 8px; }
+.maintenance-fields .field-note { margin-top: -4px; }
+.maintenance-result { display: grid; gap: 8px; }
+.dialog-form + .maintenance-result { margin-top: 20px; }
+.maintenance-acknowledgement { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; cursor: pointer; }
+
+/* ---- New group: a name, then the items to put in it; the list takes the rest of the frame. */
 .group-dialog-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.group-dialog .dialog-body { display: flex; flex-direction: column; overflow: hidden; padding: 12px; }
-.group-dialog-name { min-height: 28px; padding: 0; border-bottom: 0; }
+.group-dialog .dialog-body { display: flex; flex-direction: column; overflow: hidden; }
 /* The hint keeps its line while empty so the item list does not jump as the name is typed. */
-.group-dialog-hint { min-height: 20px; margin-top: 4px; color: var(--text-dim); font-size: 12px; }
-.group-dialog .group-dialog-hint.form-error { margin-top: 4px; color: var(--danger); font-size: 12px; }
-.group-dialog .dialog-section-label { margin-top: 8px; }
-.group-dialog .search-box { flex: none; }
-.group-pick-list { flex: 1; min-height: 96px; margin-top: 8px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.group-dialog-hint { min-height: 20px; margin-top: 6px; color: var(--text-dim); font-size: 12px; }
+.group-dialog .group-dialog-hint.form-error { color: var(--danger); font-size: 12px; }
+.group-dialog .dialog-section-title { margin: 16px 0 12px; }
+.group-dialog .search-box { flex: none; height: 34px; }
+.group-pick-list { flex: 1; min-height: 96px; margin-top: 12px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); }
 .group-pick { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 12px; font-size: 13px; cursor: pointer; }
 .group-pick:hover { background: var(--hover); }
 .group-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-pick-group { flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); font-size: 12px; }
-.group-dialog-actions { display: flex; gap: 12px; }
-/* The questions asked with askConfirm (lib/confirm.ts): as tall as the message, not a fixed frame. */
-.confirm-dialog { width: min(400px, calc(100vw - 32px)); height: fit-content; }
-.confirm-dialog-message { padding: 16px 12px; color: var(--text); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
-.vault-tool-heading {
-  height: 36px; flex-shrink: 0; padding: 0 4px 0 12px; display: flex; align-items: center; gap: 12px;
-  border-bottom: 1px solid var(--border); background: var(--bg);
-}
-.vault-tool-heading h2 { font-size: 13px; font-weight: 500; white-space: nowrap; }
-.vault-tool-heading > .icon-btn { width: 28px; height: 28px; margin-left: auto; }
-.vault-tool-heading > .icon-btn svg { width: 16px; height: 16px; }
-.dialog-tabs { height: 24px; }
-.dialog-tabs button { padding: 0 10px; font-size: 12px; }
-.dialog-body { flex: 1; min-height: 0; overflow-y: auto; }
-.dialog-footer {
-  min-height: 44px; flex-shrink: 0; padding: 4px 12px; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
-  border-top: 1px solid var(--border);
-}
-.dialog-footer:has(.app-info-actions:empty) { display: none; }
-.dialog-footer .btn { height: 28px; padding: 0 12px; font-size: 13px; }
-.dialog-footer--split { justify-content: space-between; }
-.dialog-footer-meta { min-width: 0; font-size: 12px; color: var(--text-dim); }
-.vault-tool-field, .tool-row {
-  display: grid; grid-template-columns: var(--tool-label) minmax(0, 1fr); align-items: center; gap: 8px;
-  min-height: 36px; padding: 0 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-dim);
-}
-.vault-tool-field input:not([type="file"]) { width: 100%; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised); color: var(--text); font-size: 13px; }
-.vault-tool-field input:not([type="file"]):focus { outline: none; border-color: var(--accent); }
-.tool-row dd { min-width: 0; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
-.vault-tool-note, .vault-tool-status, .vault-tool-message, .maintenance-lead { padding: 8px 12px; color: var(--text-dim); font-size: 12px; }
-.vault-tool-message { color: var(--success); }
-.vault-tool-dialog .form-error, .app-info-dialog .form-error { padding: 8px 12px; font-size: 12px; }
-.dialog-section-label { margin: 8px 0; font-size: 12px; color: var(--text-dim); }
-
-.audit-score { margin-left: auto; color: var(--text-dim); font: 12px var(--font-mono); white-space: nowrap; }
-.audit-score strong { color: var(--accent); font-size: 14px; font-weight: 500; }
-.audit-score + .icon-btn { margin-left: 0; }
-.audit-panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 184px minmax(0, 1fr); }
-.audit-filters { min-height: 0; overflow-y: auto; padding: 4px 0; border-right: 1px solid var(--border); }
-.audit-filters button {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: 28px; padding: 0 12px;
-  border: 0; background: transparent; color: var(--text); font-size: 12px; text-align: left;
-}
-.audit-filters button:hover { background: var(--hover); }
-.audit-filters button:focus-visible { outline-offset: -2px; }
-.audit-filters button[aria-pressed="true"] { background: var(--selected); }
-.audit-filter-label { padding: 8px 12px 4px; color: var(--text-faint); font-size: 11px; }
-.audit-count { font-family: var(--font-mono); color: var(--text-dim); }
-.audit-count--urgent { color: var(--warning); }
-.audit-results { min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
-.audit-row { min-height: 44px; padding: 4px 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
-.audit-row > div { min-width: 0; overflow-wrap: anywhere; }
-.audit-row .btn { height: 28px; }
-.audit-reasons { font-size: 11px; color: var(--text-dim); }
-.audit-empty { padding: 12px; color: var(--text-dim); font-size: 12px; }
-.vault-tool-details { padding: 0 12px 8px; font-size: 12px; color: var(--text-dim); }
-.vault-tool-details summary, .app-info-update summary { cursor: pointer; line-height: 32px; list-style: none; }
-.vault-tool-details summary::-webkit-details-marker, .app-info-update summary::-webkit-details-marker { display: none; }
-.vault-tool-details summary::before, .app-info-update summary::before {
-  content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 10px 2px 2px;
-  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 120ms ease;
-}
-.vault-tool-details[open] summary::before, .app-info-update details[open] summary::before { transform: rotate(45deg); }
-.vault-tool-details p { margin-top: 4px; }
-
-.file-drop {
-  display: flex; align-items: center; justify-content: center; gap: 8px; height: 56px; margin: 12px;
-  border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--text-dim); font-size: 13px; cursor: pointer;
-}
-.file-drop:hover, .file-drop:focus-within { border-color: var(--accent); color: var(--text); }
-.file-drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.file-drop svg { width: 18px; height: 18px; }
-
-.maintenance-fields { border-top: 1px solid var(--border); }
-.maintenance-acknowledgement { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12px; }
-.maintenance-progress { display: flex; align-items: center; gap: 12px; padding: 24px 12px 8px; color: var(--text-dim); font-size: 13px; }
-.spinner { width: 18px; height: 18px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 800ms linear infinite; flex-shrink: 0; }
-@keyframes spin { to { transform: rotate(360deg); } }
-
-.app-info-dialog { --tool-label: 96px; width: min(440px, calc(100vw - 32px)); }
-.app-info-progress { display: flex; align-items: center; gap: 8px; }
-.app-info-update progress { flex: 1; min-width: 0; height: 4px; appearance: none; border: 0; border-radius: 2px; background: var(--raised); overflow: hidden; }
-.app-info-update progress::-webkit-progress-bar { background: var(--raised); }
-.app-info-update progress::-webkit-progress-value { background: var(--accent); }
-.app-info-update details { padding: 0 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-dim); }
-.app-info-update pre { margin-bottom: 8px; white-space: pre-wrap; font: 12px/1.6 var(--font-ui); }
-.app-info-actions { display: flex; gap: 8px; }
 
 /* =============================
    LUMINOUS DESIGN
@@ -622,31 +738,12 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 /* =============================
    SETTINGS
    Sections are set apart by space and one faint line; inside one, each item reads from its name and
-   note on the left to its control on the right. The header and footer show an edge only while the
-   body scrolls under them, so a frame that fits shows no lines but the ones between sections.
+   note on the left to its control on the right. The frame is the standard dialog's (DIALOGS).
    ============================= */
-.settings-dialog {
-  width: min(600px, calc(100vw - 32px)); height: min(640px, calc(100vh - 38px - 24px));
-  border-color: var(--border); box-shadow: 0 24px 64px rgba(0, 0, 0, .45);
-  timeline-scope: --settings-scroll;
-}
 .settings-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.settings-heading { height: 56px; padding: 0 12px 0 24px; background: transparent; border-bottom-color: transparent; }
-.settings-heading h2 { font-size: 15px; font-weight: 600; color: var(--text-strong); letter-spacing: .02em; }
-.settings-heading > .icon-btn { width: 32px; height: 32px; }
-.settings-body { padding: 0 24px 24px; scroll-timeline: --settings-scroll y; }
-.settings-footer { min-height: 64px; padding: 0 24px; border-top-color: transparent; }
-@keyframes settings-edge-in { from { border-color: transparent; } to { border-color: var(--border); } }
-@keyframes settings-edge-out { from { border-color: var(--border); } to { border-color: transparent; } }
-.settings-heading { animation: settings-edge-in linear both; animation-timeline: --settings-scroll; animation-range: 0 16px; }
-.settings-footer { animation: settings-edge-out linear both; animation-timeline: --settings-scroll; animation-range: calc(100% - 16px) 100%; }
-/* Without the animation the edges stay, faint, as the only sign of what scrolls. */
-@media (prefers-reduced-motion: reduce) { .settings-heading, .settings-footer { border-color: var(--border-subtle); } }
-
 .settings-section { padding-block: 16px 24px; }
 .settings-section:last-of-type { padding-bottom: 0; }
 .settings-section + .settings-section { border-top: 1px solid var(--border-subtle); padding-top: 24px; }
-.settings-section-title { margin-bottom: 16px; font-size: 12px; font-weight: 600; color: var(--text-dim); letter-spacing: .04em; }
 .settings-section > * + * { margin-top: 20px; }
 .settings-section > .settings-warning, .settings-section > .settings-error { margin-top: 12px; }
 .settings-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 32px; }
@@ -658,7 +755,9 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .settings-row-label { color: var(--text); font-size: 13px; font-weight: 500; line-height: 1.5; }
 .settings-row-note { color: var(--text-dim); font-size: 12px; line-height: 1.65; }
 /* Japanese lines break between phrases rather than inside a word. */
-.settings-row-label, .settings-row-note, .settings-warning p { word-break: auto-phrase; }
+.settings-row-label, .settings-row-note { word-break: auto-phrase; }
+.settings-note-line { display: block; }
+.settings-note-line + .settings-note-line { margin-top: 4px; }
 .settings-row:has(.settings-switch:disabled) .settings-row-text { opacity: .55; }
 
 .settings-select {
@@ -698,23 +797,8 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .settings-row:hover .settings-switch:checked:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
 .settings-dialog .settings-switch:disabled { opacity: .45; cursor: default; }
 .settings-dialog .settings-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-/* Set apart from the notes by its color, its icon and its tint, without a frame. */
-.settings-warning {
-  display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; padding: 10px 12px;
-  border-radius: var(--radius); background: color-mix(in srgb, var(--warning) 9%, transparent);
-  color: var(--text); font-size: 12px; line-height: 1.65;
-}
-.settings-warning svg { width: 16px; height: 16px; margin-top: 2px; color: var(--warning); }
-.settings-warning strong { display: block; margin-bottom: 2px; color: var(--warning); font-weight: 500; }
 .settings-error { color: var(--danger); font-size: 12px; line-height: 1.6; }
 .settings-body > .settings-error { margin-top: 4px; }
-
-.settings-actions { display: flex; gap: 8px; }
-.settings-footer .btn { height: 32px; padding: 0 16px; }
-.settings-footer .btn--primary { min-width: 88px; }
-/* Nothing to save reads as a resting button, not a faded call to action. */
-.settings-footer .btn--primary:disabled { opacity: 1; border-color: var(--border); background: var(--raised); color: var(--text-faint); box-shadow: none; }
 
 /* =============================
    COMPACT VIEW
@@ -811,20 +895,18 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 
 [data-design="luminous"] .lock-panel { border-radius: 16px; box-shadow: 0 16px 48px rgba(0, 0, 0, .45), 0 0 48px rgba(107, 179, 173, .08); }
 [data-design="luminous"] .lock-mark { background: var(--accent-soft); }
+[data-design="luminous"] .inspector-empty-mark { background: var(--accent-soft); color: color-mix(in srgb, var(--accent) 75%, transparent); }
 [data-design="luminous"] .app-menu-popup,
 [data-design="luminous"] .toast { border-radius: var(--radius-lg); }
 [data-design="luminous"] .app-menu-item { border-radius: var(--radius); }
-[data-design="luminous"] .vault-tool-dialog,
-[data-design="luminous"] .app-info-dialog { border-radius: 16px; }
 [data-design="luminous"] .file-drop,
 [data-design="luminous"] .lock-legacy { border-radius: var(--radius-lg); }
 [data-design="luminous"] .favorites-toggle--on svg { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--warning) 45%, transparent)); }
-[data-design="luminous"] .settings-dialog { border-radius: var(--radius-lg); }
 [data-design="luminous"] .settings-select:focus-visible,
 [data-design="luminous"] .shortcut-recorder:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft); }
 [data-design="luminous"] .settings-dialog .settings-switch:checked { border-color: transparent; background: var(--accent-gradient); }
 [data-design="luminous"] .settings-row:hover .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); filter: brightness(1.08); }
-[data-design="luminous"] .settings-footer .btn--primary:disabled { background: var(--raised); border-color: var(--border); filter: none; }
+[data-design="luminous"] .dialog-footer .btn--primary:disabled { background: var(--raised); border-color: var(--border); filter: none; }
 [data-design="luminous"] .compact-view {
   margin: 8px; border: 1px solid var(--panel-edge); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--panel-shadow);
   background:
@@ -842,10 +924,11 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
   .inspector-header, .editor-actions { padding: 0 16px; }
   .editor-scroll { padding: 8px 16px 24px; }
   .editor-field, .entry-view-field { grid-template-columns: 88px minmax(0, 1fr) 72px; }
+  /* Too narrow for a name and its mark on one line: every required field puts 必須 under its name. */
+  .editor-field .form-label:has(.form-required) { flex-direction: column; align-items: flex-start; row-gap: 0; }
   .editor-more { grid-template-columns: 88px minmax(0, 1fr); }
 }
 @media (max-width: 620px) {
-  .vault-tool-dialog, .app-info-dialog, .vault-maintenance-dialog { --tool-label: 120px; }
-  .audit-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .audit-filters { max-height: 160px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .audit-filter-group { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+  .audit-filter-label { line-height: 1.6; }
 }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
 import { cancelVaultMaintenance, fetchVaultStatus, runVaultMaintenance } from "../lib/api";
-import { CloseIcon } from "./Icons";
+import { CheckIcon, CloseIcon, WarningIcon } from "./Icons";
 import { showModalDialog } from "../lib/modal";
 
 const empty = () => ({ master: "", next: "", nextConfirm: "", backup: "", backupConfirm: "" });
@@ -86,29 +86,37 @@ export function VaultMaintenance({ status, requested, opened, onClose }: { statu
     onCancel={event => { event.preventDefault(); if (!required && !processing) close(); }}
     onClose={() => { if (dialog.current?.open) return; clearSecrets(); document.querySelector<HTMLInputElement>(".cipher-form input")?.focus(); }}>
     <header className="vault-tool-heading"><h2 id="maintenance-title">{titles[operation]}</h2>
-      {!required && !processing && <button className="icon-btn" type="button" aria-label="閉じる" onClick={close}><CloseIcon /></button>}</header>
+      {!required && !processing && <button className="icon-btn" type="button" aria-label="閉じる" data-tooltip="閉じる" onClick={close}><CloseIcon /></button>}</header>
     <div className="dialog-body">
-      {unavailable ? <p role="alert" className="maintenance-lead">復旧に必要な情報が見つかりません。アプリを終了し、保管庫のファイルはそのまま残してください。</p>
-        : processing ? <div role="status" className="maintenance-progress"><span className="spinner" aria-hidden="true" />変更しています。終わるまで閉じずにお待ちください。</div>
-        : lockedResult ? (message ? null : <p className="maintenance-lead">続けるには、閉じて保管庫を開き直してください。</p>)
-        : <form id="maintenance-form" ref={form} onSubmit={event => void submit(event)}>
-          <p className="maintenance-lead">{leads[operation]}</p>
+      {unavailable ? <div role="alert" className="dialog-notice dialog-notice--danger"><WarningIcon />
+        <p>復旧に必要な情報が見つかりません。アプリを終了し、保管庫のファイルはそのまま残してください。</p></div>
+        : processing ? <p role="status" className="dialog-busy"><span className="spinner" aria-hidden="true" />変更しています。終わるまで閉じずにお待ちください。</p>
+        : lockedResult ? (message ? null : <p className="dialog-lead">続けるには、閉じて保管庫を開き直してください。</p>)
+        : <form id="maintenance-form" className="dialog-form" ref={form} onSubmit={event => void submit(event)}>
+          {/* Emptying the vault is said as a warning; the other operations only explain what is kept. */}
+          {reset ? <div className="dialog-notice dialog-notice--danger" role="note"><WarningIcon /><p>{leads[operation]}</p></div>
+            : <p className="dialog-lead">{leads[operation]}</p>}
+          {/* The labels stay siblings, in this order; space, not headings, sets the current password, the new one and the recovery one apart. */}
           <div className="maintenance-fields">
             <label className="vault-tool-field">{recover ? "変更前のマスターパスワード" : "今のマスターパスワード"}
               <input ref={firstInput} type="password" autoComplete="current-password" maxLength={1048576} value={fields.master} onChange={e => setFields({ ...fields, master: e.target.value })} /></label>
-            <label className="vault-tool-field">{recover ? "変更時に決めたマスターパスワード" : "新しいマスターパスワード"}
+            <label className="vault-tool-field maintenance-group-start">{recover ? "変更時に決めたマスターパスワード" : "新しいマスターパスワード"}
               <input type="password" autoComplete="new-password" minLength={12} maxLength={1048576} required placeholder="12文字以上" value={fields.next} onChange={e => setFields({ ...fields, next: e.target.value })} /></label>
             <label className="vault-tool-field">もう一度入力
               <input type="password" autoComplete="new-password" minLength={12} maxLength={1048576} required value={fields.nextConfirm} onChange={e => setFields({ ...fields, nextConfirm: e.target.value })} /></label>
-            <label className="vault-tool-field">復旧用パスワード
-              <input type="password" autoComplete={recover ? "off" : "new-password"} minLength={12} maxLength={1024} required placeholder={recover ? undefined : "12文字以上"} value={fields.backup} onChange={e => setFields({ ...fields, backup: e.target.value })} /></label>
+            <label className="vault-tool-field maintenance-group-start">復旧用パスワード
+              <input type="password" autoComplete={recover ? "off" : "new-password"} minLength={12} maxLength={1024} required placeholder={recover ? undefined : "12文字以上"}
+                aria-describedby={recover ? undefined : "maintenance-backup-note"} value={fields.backup} onChange={e => setFields({ ...fields, backup: e.target.value })} /></label>
+            {!recover && <p className="field-note" id="maintenance-backup-note">{reset ? "復旧用パスワードは、保管庫を空にする処理が途中で止まったとき、保管庫を元に戻すために使います。" : "復旧用パスワードは、変更が途中で止まったときに元に戻すために使います。"}</p>}
             {!recover && <label className="vault-tool-field">もう一度入力
               <input type="password" autoComplete="new-password" minLength={12} maxLength={1024} required value={fields.backupConfirm} onChange={e => setFields({ ...fields, backupConfirm: e.target.value })} /></label>}
           </div>
-          {!recover && <p className="vault-tool-note">復旧用パスワードは、変更が途中で止まったときに元に戻すために使います。</p>}
           {reset && <label className="maintenance-acknowledgement"><input type="checkbox" required checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />保管庫を空にすることを確認しました</label>}
         </form>}
-      {message && <p role="status" className="vault-tool-message">{message}</p>}{error && <p role="alert" className="form-error">{error}</p>}
+      {(message || error) && <div className="maintenance-result">
+        {message && <p role="status" className="dialog-result dialog-result--done"><CheckIcon /><span>{message}</span></p>}
+        {error && <p role="alert" className="dialog-result dialog-result--error"><WarningIcon /><span>{error}</span></p>}
+      </div>}
     </div>
     {processing ? <footer className="dialog-footer maintenance-actions"><button className="btn" type="button" disabled={cancelBusy} onClick={() => void cancel()}>中止</button></footer>
       : showForm ? <footer className="dialog-footer maintenance-actions">

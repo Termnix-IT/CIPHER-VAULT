@@ -11,7 +11,8 @@ import { VaultTools } from "./VaultTools";
 // The former File and Edit menus are one entries menu, Lock and Help are single buttons, and the
 // list pane's toggle sits first, so every former menu item still has a way in.
 type MenuName = "entries" | "view" | "tools";
-type MenuItem = { label: string; shortcut?: string; disabled?: boolean; selected?: boolean; action: () => void | Promise<void> } | "separator";
+/** danger marks an item that removes data: it takes the danger color under the pointer, as the entry menu's delete does. */
+type MenuItem = { label: string; shortcut?: string; disabled?: boolean; selected?: boolean; danger?: boolean; action: () => void | Promise<void> } | "separator";
 type AppMenuProps = {
   isUnlocked: boolean;
   isBusy: boolean;
@@ -109,7 +110,7 @@ export function AppMenu(props: AppMenuProps) {
         onClick={() => setOpened((current) => current === name ? null : name)}>{icon}</button>
       {opened === name && <div className="app-menu-popup" id={`app-menu-${name}`}>
         {items.map((item, index) => item === "separator" ? <hr className="app-menu-separator" key={`separator-${index}`} /> :
-          <button type="button" className="app-menu-item" key={item.label}
+          <button type="button" className={`app-menu-item${item.danger ? " app-menu-item--danger" : ""}`} key={item.label}
             disabled={item.disabled} aria-pressed={item.selected} onClick={() => run(item.action)}>
             {item.selected !== undefined && <span className="app-menu-check" aria-hidden="true">{item.selected ? "✓" : ""}</span>}{item.label}
             {item.shortcut && <kbd className="app-menu-shortcut" aria-label={`ショートカット ${item.shortcut}`}>{item.shortcut}</kbd>}
@@ -168,7 +169,7 @@ export function AppMenu(props: AppMenuProps) {
               { label: "バックアップ", disabled: toolsDisabled, action: () => openTool("backup") },
               "separator",
               { label: "マスターパスワードを変更…", disabled: toolsDisabled, action: () => props.onMaintenance("rekey") },
-              { label: "保管庫を空にする…", disabled: toolsDisabled, action: () => props.onMaintenance("reset") },
+              { label: "保管庫を空にする…", disabled: toolsDisabled, danger: true, action: () => props.onMaintenance("reset") },
               "separator",
               // Quitting also works while the tray keeps the app; it waits only for a save in progress.
               { label: "アプリを終了", disabled: props.isBusy, action: props.onQuit }

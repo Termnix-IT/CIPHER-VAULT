@@ -139,7 +139,7 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     catch { /* Keep the draft open; the app displays the save error. */ }
   }
   function field(key: DraftText, label: string, required = false, inputType = "text", placeholder?: string) {
-    return <label className="editor-field"><span className="form-label">{label}</span>
+    return <label className="editor-field"><span className="form-label">{label}{required && <span className="form-required" aria-hidden="true">必須</span>}</span>
       <input className="form-input" type={inputType} value={draft[key]} required={required} disabled={busy || isGenerating}
         placeholder={placeholder ?? (inputType === "month" ? "YYYY-MM" : inputType === "date" ? "YYYY-MM-DD" : undefined)}
         autoFocus={key === "serviceName"} autoComplete="off" onChange={(event) => change(key, event.target.value)} />
@@ -198,7 +198,7 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
   }
   function secretInput(key: DraftSecret, label: string, required = false) {
     const id = `${fieldId}-${key}`;
-    return <div className="editor-field"><label className="form-label" htmlFor={id}>{label}</label>
+    return <div className="editor-field"><label className="form-label" htmlFor={id}>{label}{required && <span className="form-required" aria-hidden="true">必須</span>}</label>
       <div className="password-input-wrap">
         <input id={id} className="form-input" type={visibility[key] === "visible" ? "text" : "password"}
           autoComplete="new-password" spellCheck={false} required={required} disabled={busy || isGenerating}

@@ -9,8 +9,8 @@ import { EntryIconPicker } from "../components/EntryIconPicker";
 import { FeedbackToast } from "../components/FeedbackToast";
 import { askConfirm, askDiscard } from "../lib/confirm";
 import { SIDEBAR_DEFAULT_WIDTH, clampSidebarWidth, readFavoritesOnly, readListSort, readSidebarWidth, saveFavoritesOnly, saveListSort, saveSidebarWidth } from "../lib/layout-prefs";
-import { ChevronIcon, CloseIcon, FolderPlusIcon, PlusIcon, SearchIcon, StarIcon } from "../components/Icons";
-import { type SortOrder, entrySubtitle, entryType, entryTypeLabel, matchesSearch, normalizeSearch, sectionLabel, sections, sortFor } from "../lib/entry-list";
+import { ChevronIcon, CloseIcon, EntriesIcon, FolderPlusIcon, PlusIcon, SearchIcon, StarIcon } from "../components/Icons";
+import { type SortOrder, entrySubtitle, entryType, entryTypeLabel, matchesSearch, normalizeSearch, sortFor } from "../lib/entry-list";
 
 export type CopyNotice = { id: number; text: string; clearsInMs: number | null };
 
@@ -76,6 +76,7 @@ export function VaultDashboard(props: VaultDashboardProps) {
   const [groupDialogIds, setGroupDialogIds] = useState<string[] | null>(null);
   const entryMenuRow = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const favoritesToggleRef = useRef<HTMLButtonElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLElement>(null);
   const previousSelection = useRef<string | null>(null);
@@ -86,7 +87,6 @@ export function VaultDashboard(props: VaultDashboardProps) {
   const favoriteCount = useMemo(() => entries.filter((entry) => entry.favorite).length, [entries]);
   const filtered = useMemo(() => entries.filter((entry) => (activeType === "all" || entryType(entry) === activeType)
     && (!favoritesOnly || entry.favorite) && matchesSearch(entry, search)).sort(sortFor(sortOrder)), [entries, search, activeType, sortOrder, favoritesOnly]);
-  const listSections = useMemo(() => sections(filtered, sectionLabel(sortOrder, Date.now())), [filtered, sortOrder]);
   const groups = useMemo(() => {
     const result = new Map<string, VaultEntrySummary[]>();
     for (const entry of filtered) {
@@ -139,7 +139,23 @@ export function VaultDashboard(props: VaultDashboardProps) {
     observer.observe(list);
     observer.observe(active);
     return () => observer.disconnect();
-  }, [filtered, listSections, selectedEntry?.id, isFormOpen, isGroupedView, collapsedGroups, props.isLoading, collapsed]);
+  }, [filtered, selectedEntry?.id, isFormOpen, isGroupedView, collapsedGroups, props.isLoading, collapsed]);
+
+  // A new order or filter keeps the chosen row in view; without one in the list, it starts from the top.
+  // Only the list scrolls, so the rest of the window never moves.
+  const listOrder = `${sortOrder} ${activeType} ${favoritesOnly} ${search} ${!search && isGroupedView}`;
+  const shownOrder = useRef(listOrder);
+  useLayoutEffect(() => {
+    if (shownOrder.current === listOrder) return;
+    shownOrder.current = listOrder;
+    const scroller = listRef.current?.parentElement;
+    const active = listRef.current?.querySelector<HTMLElement>(".entry-row--active");
+    if (!scroller) return;
+    if (!active) { scroller.scrollTop = 0; return; }
+    const top = active.offsetTop, bottom = top + active.offsetHeight;
+    if (top < scroller.scrollTop) scroller.scrollTop = top;
+    else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = bottom - scroller.clientHeight;
+  }, [listOrder]);
 
   useEffect(() => {
     if (!collapsed && focusSearch.current) { focusSearch.current = false; searchRef.current?.focus(); }
@@ -307,10 +323,10 @@ export function VaultDashboard(props: VaultDashboardProps) {
       aria-label={label} data-tooltip={label} onClick={() => props.onSetEntryFavorite(id, !favorite)}><StarIcon filled={favorite} /></button>;
   }
   const showHeader = isFormOpen || Boolean(selectedEntry) || props.isLoadingDetail;
-  const renderSection = ([name, items]: [string, VaultEntrySummary[]]) => <div key={name} role="group" aria-label={name}>
-    <p className="list-section" aria-hidden="true">{name}</p>
-    {items.map(renderEntry)}
-  </div>;
+  function focusSearchBox() {
+    if (collapsed) { focusSearch.current = true; props.onSidebarCollapsedChange(false); return; }
+    searchRef.current?.focus();
+  }
 
   const pickerEntry = iconPicker && entries.find((entry) => entry.id === iconPicker.id);
   const selectedSummary = selectedEntry && entries.find((entry) => entry.id === selectedEntry.id);
@@ -339,13 +355,14 @@ export function VaultDashboard(props: VaultDashboardProps) {
           <button className="btn sidebar-add" type="button" aria-label="新しい項目" data-tooltip="新しい項目" disabled={busy || isFormOpen} onClick={openCreate}><PlusIcon /></button>
           <button className="btn sidebar-group-add" type="button" aria-label="新しいグループ" data-tooltip="新しいグループ" disabled={busy || entries.length === 0} onClick={() => openGroupDialog([])}><FolderPlusIcon /></button>
         </div>
+        {/* No chip pressed shows every kind; pressing the chosen one again goes back to all of them. */}
         {presentTypes.length > 1 && <div className="list-filter" role="group" aria-label="種類で絞り込み">
-          <button type="button" aria-pressed={activeType === "all"} onClick={() => setTypeFilter("all")}>すべて</button>
-          {presentTypes.map(({ type, label }) => <button key={type} type="button" aria-pressed={activeType === type} onClick={() => setTypeFilter(type)}>{label}</button>)}
+          {presentTypes.map(({ type, label }) => <button key={type} type="button" aria-pressed={activeType === type}
+            data-tooltip={activeType === type ? "絞り込みを解除" : undefined} onClick={() => setTypeFilter(activeType === type ? "all" : type)}>{label}</button>)}
         </div>}
         {entries.length > 0 && <div className="list-meta">
           <span className="list-meta-start">
-            <button className={`icon-btn favorites-toggle ${favoritesOnly ? "favorites-toggle--on" : ""}`} type="button" aria-pressed={favoritesOnly}
+            <button ref={favoritesToggleRef} className={`icon-btn favorites-toggle ${favoritesOnly ? "favorites-toggle--on" : ""}`} type="button" aria-pressed={favoritesOnly}
               aria-label={favoritesLabel} data-tooltip={favoritesLabel} onClick={() => changeFavoritesOnly(!favoritesOnly)}><StarIcon filled={favoritesOnly} /></button>
             <span>{favoritesOnly ? `お気に入り ${filtered.length}件` : `${filtered.length}件`}</span>
           </span>
@@ -357,12 +374,17 @@ export function VaultDashboard(props: VaultDashboardProps) {
         </div>}
       </div>}
       <div className="entry-list">
-        <div className="entry-list-content" ref={listRef}>
+        <div className="entry-list-content" ref={listRef} data-sort={sortOrder}>
           <div className="entry-highlight" ref={highlightRef} aria-hidden="true" hidden />
           {props.isLoading && <p className="empty-state-text" role="status">読み込み中…</p>}
-          {!props.isLoading && search && filtered.length === 0 && <p className="empty-state-text">見つかりません</p>}
-          {!props.isLoading && !search && !collapsed && favoritesOnly && filtered.length === 0 && entries.length > 0 && <p className="empty-state-text">
-            {favoriteCount ? "この種類のお気に入りはありません" : "お気に入りはまだありません。項目の詳細の☆で追加できます"}</p>}
+          {!props.isLoading && !collapsed && search && filtered.length === 0 && <div className="list-empty" role="status">
+            <p>一致する項目はありません</p>
+            <button className="btn btn--small" type="button" onClick={() => { setSearchTerm(""); searchRef.current?.focus(); }}>検索をクリア</button>
+          </div>}
+          {!props.isLoading && !search && !collapsed && favoritesOnly && filtered.length === 0 && entries.length > 0 && <div className="list-empty" role="status">
+            <p>{favoriteCount ? "この種類のお気に入りはありません" : "お気に入りはまだありません。項目の詳細の☆で追加できます"}</p>
+            <button className="btn btn--small" type="button" onClick={() => { changeFavoritesOnly(false); favoritesToggleRef.current?.focus(); }}>すべての項目を表示</button>
+          </div>}
           {!props.isLoading && collapsed && (isGroupedView && !search
             ? groups.map(([name, items]) => <div key={name} className="rail-group" role="group" aria-label={name}>{items.map(renderEntry)}</div>)
             : filtered.map(renderEntry))}
@@ -374,7 +396,7 @@ export function VaultDashboard(props: VaultDashboardProps) {
               <span className="group-header-name">{name}</span><span className="group-header-count">{items.length}</span>
             </button>
             {!collapsedGroups.has(name) && items.map(renderEntry)}
-          </div>) : listSections.map(renderSection))}
+          </div>) : filtered.map(renderEntry))}
         </div>
       </div>
     </aside>
@@ -415,10 +437,22 @@ export function VaultDashboard(props: VaultDashboardProps) {
           }}
           onDelete={isFormOpen ? undefined : deleteSelected}
           onCancel={cancelEditing} /> :
-        !props.isLoading && entries.length === 0 ? <div className="inspector-empty">
+        props.isLoading ? null : entries.length === 0 ? <div className="inspector-empty">
+          <span className="inspector-empty-mark" aria-hidden="true"><EntriesIcon /></span>
           <h2>最初のパスワードを追加しましょう</h2>
-          <button className="btn btn--primary" type="button" disabled={busy} onClick={openCreate}><PlusIcon />追加</button>
-        </div> : <div className="inspector-empty"><p>項目を選ぶと、ここに表示されます</p></div>}
+          <p>バックアップがある場合は、「ツール」の「バックアップ」から読み込めます。</p>
+          <div className="inspector-empty-actions">
+            <button className="btn btn--primary" type="button" disabled={busy} onClick={openCreate}><PlusIcon />新しい項目</button>
+          </div>
+        </div> : <div className="inspector-empty">
+          <span className="inspector-empty-mark" aria-hidden="true"><EntriesIcon /></span>
+          <h2>項目を選ぶと、ここに表示されます</h2>
+          <p>一覧から選んだり、名前やログインIDで検索したりできます。</p>
+          <div className="inspector-empty-actions">
+            <button className="btn" type="button" onClick={focusSearchBox}><SearchIcon />検索<kbd className="kbd-hint">Ctrl+F</kbd></button>
+            <button className="btn" type="button" disabled={busy} onClick={openCreate}><PlusIcon />新しい項目<kbd className="kbd-hint">Ctrl+N</kbd></button>
+          </div>
+        </div>}
       <FeedbackToast errorMessage={props.errorMessage} copyNotice={props.copyNotice} />
     </section>
     {entryMenu && menuEntry && <EntryContextMenu key={menuEntry.id} entry={menuEntry} x={entryMenu.x} y={entryMenu.y} groupNames={groupNames} onClose={closeEntryMenu}
