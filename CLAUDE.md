@@ -61,4 +61,4 @@ Windowsのデスクトップアプリで、Tauri 2 + Rust、React + Vite、SQLit
 - 原本 `build/icon.png` から `scripts/build-icons.ps1` で `build/icon.ico` と画面用画像を、`scripts/build-tray-icons.ps1` でタスクトレイ用の `build/tray-*.ico` を生成する。
 - 公開手順と添付ファイルは [リリース手順](docs/リリース手順.md) を参照する。生成済みexeは再ビルドするまでソース修正を含まない。
 
-詳細は [設計](docs/設計.md)、[開発・配布手順](docs/開発・配布手順.md)、[手動更新とアイコン](docs/手動更新とアイコン.md) を参照する。
+詳細は [使い方](docs/使い方.md)、[バックアップと復元](docs/バックアップと復元.md)、[設計](docs/設計.md)、[開発・配布手順](docs/開発・配布手順.md)、[手動更新とアイコン](docs/手動更新とアイコン.md) を参照する。
