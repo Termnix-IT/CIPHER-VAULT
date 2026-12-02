@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { EntryIcon, VaultEntry, VaultEntrySummary } from "@password-manager/shared/types";
 import { EntryEditor } from "../components/EntryEditor";
 import { EntryIconBadge } from "../components/EntryIconBadge";
@@ -71,7 +71,9 @@ export function CompactView(props: CompactViewProps) {
   const showingDetail = Boolean(detailId && detailSummary);
 
   useEffect(() => { if (!showingDetail) searchRef.current?.focus(); }, []);
-  useEffect(() => {
+  // A layout effect, so the shortcuts change together with the screen. A plain effect runs in a later
+  // task, and a shortcut pressed before it would copy the secret of the entry that had just left.
+  useLayoutEffect(() => {
     props.onDetailChange(showingDetail ? detailId : null);
     return () => props.onDetailChange(null);
   }, [showingDetail, detailId]);

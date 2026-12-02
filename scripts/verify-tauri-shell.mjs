@@ -557,17 +557,34 @@ try {
   usableMark = events.length;
   await click(page, '.compact-view button[aria-label="URLをブラウザで開く"]');
   await until("the opened URL", () => events.slice(usableMark).includes("url-opened https://example.test/login"));
+  // This notice comes after the opening, so a later one is not replaced by it.
+  await until("the notice of the opened URL", () => screenHas(page, "ブラウザでURLを開きました"));
   await page.evaluate(`document.querySelector(".compact-detail button").focus()`);
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await until("the compact list", () => page.evaluate(`!!document.querySelector(".compact-list")`));
+  await click(page, `.compact-list ${urlRow}`);
+  await until("the entry opened again", () => page.evaluate(`document.querySelector(".compact-detail-title")?.textContent === "URLあり"`));
+  // In the list, the shortcuts wait for an entry to be opened: the row in focus may not be the one opened
+  // before. The key here comes in the same task as the return to the list, so no later task can be what
+  // stops the shortcut from copying the entry that has just left the screen.
+  usableMark = events.length;
+  result.compactReturn = await page.evaluate(`(async () => {
+    const key = (target, init) => target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    key(document.querySelector(".compact-detail button"), { key: "Escape", code: "Escape" });
+    for (let turn = 0; turn < 20 && !document.querySelector(".compact-list"); turn++) await Promise.resolve();
+    const list = !!document.querySelector(".compact-list");
+    key(document.body, { key: "C", code: "KeyC", ctrlKey: true, shiftKey: true });
+    const toast = () => document.querySelector(".compact-view .toast")?.textContent ?? null;
+    for (let turn = 0; turn < 20 && toast() !== "項目を開いてから使えます"; turn++) await Promise.resolve();
+    return { list, toast: toast() };
+  })()`);
+  assert.deepEqual(result.compactReturn, { list: true, toast: "項目を開いてから使えます" });
+  // A copy would reach the desktop a little later. Only a write counts: an earlier copy may expire now.
+  await sleep(500);
   result.compactList = await page.evaluate(`[...document.querySelectorAll(".compact-list [role=group]")].map((node) => node.getAttribute("aria-label") + ":" + node.querySelectorAll(".entry-row").length)`);
   assert.deepEqual(result.compactList, ["お気に入り:1", "そのほか:1"]);
-  // In the list, the shortcuts wait for an entry to be opened: the row in focus may not be the one opened before.
-  usableMark = events.length;
-  await press(page, "KeyC", "C", 67, CTRL | SHIFT);
-  await until("the refusal in the list", () => screenHas(page, "項目を開いてから使えます"));
-  assert.equal(events.slice(usableMark).some((event) => event.startsWith("clipboard-")), false);
+  assert.equal(events.slice(usableMark).includes("clipboard-write"), false);
   await type(page, ".compact-head .search-input", "画面");
   await until("the search", () => page.evaluate(`document.querySelectorAll(".compact-list .entry-row").length === 1`));
   await click(page, ".compact-pin");
