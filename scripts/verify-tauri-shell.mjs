@@ -542,6 +542,29 @@ try {
   await click(page, urlRow);
   await until("the selected entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "URLあり"`));
 
+  // Concealed, as on the way back from the tray: what is not drawn yet takes no keys, neither the
+  // shortcuts nor a press of the button that had the focus.
+  usableMark = events.length;
+  await page.evaluate(`document.querySelector('.entry-view-field button[aria-label="パスワードをコピー"]').focus();
+    document.documentElement.setAttribute("data-concealed", ""); window.dispatchEvent(new Event("cipher-vault-concealed"))`);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await press(page, "KeyB", "b", 66, CTRL);
+  await press(page, "KeyC", "C", 67, CTRL | SHIFT);
+  await press(page, "KeyU", "u", 85, CTRL);
+  await press(page, "KeyN", "n", 78, CTRL);
+  await sleep(500);
+  result.concealedKeys = { reports: events.slice(usableMark).filter((event) => event === "clipboard-write" || event.startsWith("url-opened ")),
+    form: await page.evaluate(`!!document.querySelector(".entry-editor--editing")`) };
+  assert.deepEqual(result.concealedKeys, { reports: [], form: false });
+  await page.evaluate(`window.dispatchEvent(new Event("cipher-vault-shown"))`);
+  await until("the page drawn again", () => page.evaluate(`!document.documentElement.hasAttribute("data-concealed")`));
+  await press(page, "KeyB", "b", 66, CTRL);
+  await until("the copy after the return", () => events.slice(usableMark).includes("clipboard-write"));
+  // A copy made while concealed but reported late would be a second one.
+  await sleep(500);
+  assert.equal(events.slice(usableMark).filter((event) => event === "clipboard-write").length, 1);
+
   // Compact: a narrow column with the sign-in values only, no maximize, and the normal size back afterwards.
   await press(page, "KeyM", "M", 77, CTRL | SHIFT);
   await until("the compact view", () => page.evaluate(`document.querySelector(".compact-detail-title")?.textContent === "URLあり"`));

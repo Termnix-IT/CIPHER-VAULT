@@ -513,8 +513,21 @@ export function App() {
   };
   useEffect(() => {
     const listener = (event: KeyboardEvent) => shortcut.current(event);
+    // What is concealed on the way back from the tray takes no keys: its item is not on the screen, and
+    // the vault may have been locked meanwhile. Locking stays open, and so does Alt+F4.
+    const refuseConcealed = (event: KeyboardEvent) => {
+      if (!document.documentElement.hasAttribute("data-concealed")) return;
+      if (shortcutOf(event) === "lock" || event.key === "Alt" || (event.altKey && event.code === "F4")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const keys = ["keydown", "keyup"] as const;
+    for (const key of keys) window.addEventListener(key, refuseConcealed, true);
     window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
+    return () => {
+      for (const key of keys) window.removeEventListener(key, refuseConcealed, true);
+      window.removeEventListener("keydown", listener);
+    };
   }, []);
 
   // The system-wide shortcut (apps/desktop/src/global_hotkey.rs) has already brought the window forward.
