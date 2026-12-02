@@ -12,12 +12,13 @@
 
 Windowsのデスクトップアプリで、Tauri 2 + Rust、React + Vite、SQLite（rusqlite）を使用する。v0.9.0でElectron版から切り替え、その後にElectron版（`apps/electron`）・Node.jsのサービス（`apps/api`）・Web/API版を削除した。削除したコードが必要なら、タグ `v0.9.0` を参照する。設計判断は [設計](docs/設計.md#rust版の設計判断) を正とする。
 
-- `crates/vault-core/`: Tauriに依存しない中核。暗号形式、保存、セッション、初期設定・解除・ロック、自動ロックの時間の設定（`settings.rs`、保存先は `app-settings.json`）、エントリ操作、パスワード生成、バックアップ、監査、新規作成・鍵更新・リセット・復旧を受け持つ。入力もここで検証する。画面に見せる文言は持たず、失敗は `error.rs` のコードで返す。一覧のアイコン・お気に入り・最終利用日時は各エントリの中に暗号化して置く。`icons.rs` は、アイコンの検査と、v1.0.1までの別ファイルの取り込みを受け持つ。
+- `crates/vault-core/`: Tauriに依存しない中核。暗号形式、保存、セッション、初期設定・解除・ロック、自動ロック時間の設定（`settings.rs`、保存先は `app-settings.json`）、エントリ操作、パスワード生成、バックアップ、監査、新規作成・鍵更新・リセット・復旧、リカバリーキー（`recovery_key.rs`・`vault/recovery.rs`）を受け持つ。入力もここで検証する。画面に表示する文言は持たず、失敗時は `error.rs` のコードで返す。一覧のアイコン・お気に入り・最終利用日時は各エントリの中に暗号化して保存する。`icons.rs` は、アイコンの検査と、v1.0.1までの別ファイルの取り込みを受け持つ。
 - `apps/desktop/`: Tauriのデスクトップアプリ。画面に公開するコマンドは `build.rs` の一覧と `tauri.conf.json` の `capabilities` の両方に書く（タイトルバー用のTauri本体のウィンドウ操作は `capabilities` だけに個別に書く）。CSPは `packages/shared/src/renderer-policy.ts` と `tauri.conf.json` の `csp` を同じ文字列にする。クリップボード、登録URLを既定のブラウザで開く処理（`external_url.rs`、http/httpsだけ）、コンパクト表示と最前面のウィンドウ操作、画面ロック・スリープとの連動、多重起動の防止、タスクトレイへの常駐（`tray.rs`）、サインイン時の起動（`autostart.rs`、HKCUのRunキー）、Electron版が起動しているときの起動拒否、署名付きの手動更新もここが受け持つ。setupは `windows/installer-hooks.nsh` でElectron版を削除する。
 - `apps/desktop/src/desktop-api.js`: 画面の `window.passwordManager` を用意し、各メソッドをコマンドへ渡す。
 - `apps/desktop/src/global_hotkey.rs` と `window_prefs.rs`: ウィンドウを呼び出すシステム全体のキーと、コンパクト表示のサイズ・位置、タスクトレイへの格納と通知の設定を扱う。設定はデータディレクトリの `window-prefs.json` に保存する。
 - `apps/desktop/src/errors.rs` と `i18n.rs`: デスクトップ側のエラーコードと、トレイ・保存ダイアログなどWindowsが表示する日英の文言を持つ。
 - `apps/desktop/src/password_drag.rs`: ログインのパスワードのドラッグ（初期状態は無効）。値は画面に渡さず、ロックの経路（`lock_and_clear` など）から `cancel` を呼んで消す。ロックの経路を増やすときは、そこからも `cancel` を呼ぶ。
+- `apps/desktop/src/recovery_kit.rs`: リカバリーキーを、本人が保存ダイアログで選んだ場所へテキストで保存する。キーそのものは、DB・ログ・保管庫のデータフォルダに書き込まない。
 - `apps/web/src/lib/i18n/`: 画面の日英の文言とエラーの文言。画面のコードに文言を直接書かず、`ja.ts` と `en.ts` の両方に足す。エラーコードを足すときは `packages/shared/src/error-codes.json` と両方の言語の文言を揃える。
 - `apps/web/src/lib/api.ts`: `window.passwordManager` を呼ぶ。保管庫の処理は持たない。
 - `apps/web/src/App.tsx`: 保管庫状態、一覧・選択、自動ロックの画面反映、キーボードショートカット（`lib/shortcuts.ts`）、通常の表示とコンパクト表示（`pages/CompactView.tsx`）の切り替えを管理する。保管庫への書き込みは順番待ちで1つずつ送る。
