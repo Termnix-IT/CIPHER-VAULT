@@ -42,7 +42,7 @@ test("the English texts hold no Japanese", () => {
 test("every code the app can send has a text in both languages", () => {
   for (const [language, messages] of Object.entries(CATALOGS)) {
     for (const code of new Set([...codes.core, ...codes.desktop])) {
-      const text = errorTextIn(messages, { code, params: { field: "password", maxBytes: 65536, seconds: 2, label: "label", name: "name" } }, "");
+      const text = errorTextIn(messages, { code, params: { field: "password", maxBytes: 65536, seconds: 2, line: 2, label: "label", name: "name" } }, "");
       assert.ok(text, `${language}: ${code}`);
       assert.ok(!text.includes("undefined"), `${language}: ${text}`);
     }

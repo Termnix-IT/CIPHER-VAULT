@@ -17,6 +17,8 @@
 // commands, the updater plugin's own commands included. Only synthetic passwords are used.
 // The screen changes language at once, also while locked, and dragging a password is refused until it is turned
 // on. Real drags need a person's mouse and are left to a check by hand.
+// The recovery key is turned on, reissued, used from the lock screen and turned off, with the e2e build's folder in
+// place of the save dialog.
 // Usage: node scripts/verify-tauri-shell.mjs <e2e-exe> <screenshot-directory>
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -351,7 +353,9 @@ try {
   result.entryIcon = (await page.evaluate(`window.passwordManager.fetchEntries(${JSON.stringify(iconSession)})`)).items.find((item) => item.id === carried.id).icon;
   assert.deepEqual(result.entryIcon, { kind: "symbol", symbol: "bank", color: "teal" });
   assert.equal(vaultFiles().some((file) => path.basename(file) === "entry-icons.json"), false, "no icon file beside the vault");
-  assert.equal(vaultFiles().some((file) => ["teal", "画面で追加"].some((text) => readFileSync(file).includes(Buffer.from(text)))), false, "the icon is encrypted");
+  // Quoted, as the entry's JSON holds it: base64 has no quotes, so no ciphertext can spell this by chance.
+  const iconLeaks = vaultFiles().flatMap((file) => ['"teal"', "画面で追加"].filter((text) => readFileSync(file).includes(Buffer.from(text))).map((text) => `${path.basename(file)}: ${text}`));
+  assert.deepEqual(iconLeaks, [], "the icon is encrypted");
   result.entryIconRefusals = {
     svgImage: await settle(page, `window.passwordManager.setEntryIcon(${JSON.stringify(carried.id)}, { kind: "image", image: "data:image/svg+xml;base64,PHN2Zz4=" }, ${JSON.stringify(iconSession)})`),
     unknownEntry: await settle(page, `window.passwordManager.setEntryIcon("missing", { kind: "letter", color: "red" }, ${JSON.stringify(iconSession)})`)
@@ -1085,6 +1089,209 @@ try {
   const lastSession = JSON.stringify((await status(page)).sessionId);
   assert.equal((await page.evaluate(`window.passwordManager.setPasswordDrag(false, ${lastSession})`)).dragPassword, false);
   assert.deepEqual(await settle(page, `window.passwordManager.dragEntryPassword(${JSON.stringify(draggable.id)}, ${lastSession})`), { error: "dragDisabled" });
+
+  // ---- The recovery key: off at first, shown once, on only after it is entered again, and gone from the screen with a lock.
+  const RECOVERED_PASSWORD = "synthetic-shell-recovered-password";
+  const RECOVERY_DIALOG = ".recovery-key-dialog[open]";
+  const recoveryState = async () => (await status(page)).recoveryKey;
+  const openRecoverySettings = async () => {
+    await menu(page, "ツール", "設定…");
+    await until("the recovery key's setting", () => page.evaluate(`!!document.querySelector(".settings-dialog[open] .settings-recovery-key")`));
+  };
+  const settingsButton = (label) => page.evaluate(`[...document.querySelectorAll(".settings-recovery-key button")].find((node) => node.textContent === ${JSON.stringify(label)}).click()`);
+  const dialogButton = (selector) => click(page, `${RECOVERY_DIALOG} ${selector}`);
+  const dialogSays = (text) => page.evaluate(`document.querySelector(${JSON.stringify(RECOVERY_DIALOG)})?.innerText.includes(${JSON.stringify(text)}) ?? false`);
+  const authorize = async (password) => {
+    await until("the master password's field", () => page.evaluate(`!!document.querySelector('${RECOVERY_DIALOG} input[name="recovery-master"]:not(:disabled)')`));
+    await type(page, `${RECOVERY_DIALOG} input[name="recovery-master"]`, password);
+    await dialogButton(".dialog-footer button[type=submit]");
+  };
+  const shownKey = async () => {
+    await until("the shown key", () => page.evaluate(`document.querySelectorAll(".recovery-key-lines li").length === 4`), 60000);
+    return page.evaluate(`[...document.querySelectorAll(".recovery-key-lines li .mono")].map((node) => node.textContent)`);
+  };
+  const enterKey = async (text) => {
+    await until("the field for the key", () => page.evaluate(`!!document.querySelector("${RECOVERY_DIALOG} textarea:not(:disabled)")`));
+    await type(page, `${RECOVERY_DIALOG} textarea`, text);
+    await dialogButton(".dialog-footer button[type=submit]");
+  };
+  const closeDialogs = async () => {
+    await dialogButton(".dialog-footer .btn--primary");
+    await until("the closed recovery dialog", () => page.evaluate(`!document.querySelector(".recovery-key-dialog")`));
+    await click(page, '.settings-dialog button[aria-label="閉じる"]');
+    await until("the settings closed", () => page.evaluate(`!document.querySelector("dialog[open]")`));
+  };
+  const wrongSymbol = (line) => (line[0] === "0" ? "1" : "0") + line.slice(1);
+
+  assert.deepEqual(await recoveryState(), { enabled: false });
+  await openRecoverySettings();
+  await page.evaluate(`document.querySelector(".settings-recovery-key").scrollIntoView({ block: "center" })`);
+  await sleep(300);
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-setting");
+  await settingsButton("有効にする");
+  await authorize("synthetic-wrong-password");
+  await until("the refusal", () => dialogSays("マスターパスワードが正しくありません"));
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-authorize");
+  await authorize(NEW_PASSWORD);
+  const firstKey = await shownKey();
+  assert.equal(firstKey.every((line) => /^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){2}$/.test(line)), true, "four lines of Crockford Base32");
+  assert.deepEqual(await recoveryState(), { enabled: false }, "shown is not yet on");
+  // The copied key does not go through a selection on the page, and the saved file holds the same lines.
+  await dialogButton(".recovery-key-actions button:nth-of-type(1)");
+  await until("the copy notice", () => dialogSays("30秒後にクリップボードから消します"));
+  await dialogButton(".recovery-key-actions button:nth-of-type(2)");
+  await until("the save notice", () => dialogSays("保存しました。"));
+  await sleep(300);
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-shown");
+  const firstKeyId = await page.evaluate(`document.querySelector(".recovery-key-id .mono").textContent`);
+  const kit = readFileSync(path.join(downloads, `CIPHER-VAULT-recovery-key-${firstKeyId}.txt`), "utf8");
+  assert.equal(firstKey.every((line, index) => kit.includes(`${index + 1}: ${line}\r\n`)), true, "the kit holds the four lines");
+  // Closing asks first, since the key is shown only once; the safe answer keeps it.
+  await dialogButton('button[aria-label="閉じる"]');
+  await until("the question", () => page.evaluate(`!!document.querySelector(".confirm-dialog[open]")`));
+  await click(page, "[data-confirm-cancel]");
+  await until("the key kept", () => page.evaluate(`!document.querySelector(".confirm-dialog") && document.querySelectorAll(".recovery-key-lines li").length === 4`));
+  await dialogButton(".dialog-footer .btn--primary");
+  await until("the field to enter it again", () => page.evaluate(`!!document.querySelector("${RECOVERY_DIALOG} textarea")`));
+  assert.equal(await dialogSays(firstKey[0]), false, "the key is not on the screen while it is entered");
+  await enterKey([firstKey[0], firstKey[1], wrongSymbol(firstKey[2]), firstKey[3]].join("\n"));
+  await until("the wrong line", () => dialogSays("リカバリーキーの3行目が正しくありません"));
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-wrong-line");
+  await enterKey(firstKey.slice(0, 3).join("\n"));
+  await until("the missing line", () => dialogSays("リカバリーキーを4行すべて"));
+  assert.deepEqual(await recoveryState(), { enabled: false });
+  // As the saved file numbers them, and in lower case.
+  await enterKey(firstKey.map((line, index) => `${index + 1}: ${line.toLowerCase()}`).join("\n"));
+  await until("the key turned on", () => dialogSays("リカバリーキーを有効にしました"));
+  assert.deepEqual(await recoveryState(), { enabled: true, keyId: firstKeyId });
+  await sleep(300);
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-on");
+  await closeDialogs();
+  const keyInFiles = (lines) => vaultFiles().some((file) => lines.some((line) => readFileSync(file).includes(Buffer.from(line))));
+  assert.equal(keyInFiles(firstKey), false, "the key is not stored in the data folder");
+  assert.equal(events.some((event) => firstKey.some((line) => event.includes(line))), false, "nor written to the log");
+  assert.ok(vaultFiles().some((file) => path.basename(file) === "before-v6.sqlite"), "the vault as it was is kept");
+
+  // Recovery from the lock screen. The vault stays locked, and only the new password opens it.
+  const lockNow = async () => {
+    await page.evaluate(`window.passwordManager.lockVault(${JSON.stringify((await status(page)).sessionId)})`);
+    await until("the lock screen", () => lockScreenShown(page));
+  };
+  const recover = async (lines, password, again = password) => {
+    await until("the way to recover", () => page.evaluate(`!!document.querySelector(".lock-forgot, .lock-panel textarea:not(:disabled)")`));
+    // The screen polls the session every second, and a stale session id would be refused.
+    await sleep(1500);
+    await page.evaluate(`void (document.querySelector(".lock-panel textarea") ?? document.querySelector(".lock-forgot").click())`);
+    await until("the recovery form", () => page.evaluate(`!!document.querySelector(".lock-panel textarea:not(:disabled)")`));
+    await type(page, ".lock-panel textarea", lines.join("\n"));
+    await type(page, '.lock-panel input[name="new-master"]', password);
+    await type(page, '.lock-panel input[name="new-master-again"]', again);
+    await click(page, '.lock-panel button[type="submit"]');
+  };
+  await lockNow();
+  await page.evaluate(`document.querySelector(".lock-forgot").click()`);
+  await until("the recovery form", () => page.evaluate(`!!document.querySelector(".lock-panel textarea")`));
+  await sleep(300);
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-lock-screen");
+  // What is typed here cannot be copied out, and locking again takes it all away.
+  await type(page, ".lock-panel textarea", firstKey.join("\n"));
+  await type(page, '.lock-panel input[name="new-master"]', RECOVERED_PASSWORD);
+  assert.equal(await page.evaluate(`["copy", "cut"].every((kind) => !document.querySelector(".lock-panel textarea").dispatchEvent(new ClipboardEvent(kind, { bubbles: true, cancelable: true })))`), true, "the key's field refuses copy and cut");
+  await page.evaluate(`window.passwordManager.lockVault(${JSON.stringify((await status(page)).sessionId)})`);
+  await until("the form emptied by another lock", () => page.evaluate(`!!document.querySelector('.lock-panel input[name="master"]') && !document.querySelector(".lock-panel textarea")`));
+  await page.evaluate(`document.querySelector(".lock-forgot").click()`);
+  await until("the empty recovery form", () => page.evaluate(`document.querySelector(".lock-panel textarea")?.value === "" && document.querySelector('.lock-panel input[name="new-master"]').value === ""`));
+  await click(page, ".lock-panel .lock-forgot");
+  // An error from before the recovery does not cover its result.
+  await submitPassword(page, "synthetic-wrong-password", false);
+  await until("the refusal before the recovery", () => screenHas(page, "マスターパスワードが正しくありません"));
+  await recover(firstKey, RECOVERED_PASSWORD, "synthetic-shell-another-password");
+  await until("the mismatch", () => screenHas(page, "入力した2つの新しいマスターパスワードが一致しません"));
+  await recover([wrongSymbol(firstKey[0]), ...firstKey.slice(1)], RECOVERED_PASSWORD);
+  await until("the wrong line", () => screenHas(page, "リカバリーキーの1行目が正しくありません"));
+  await recover(firstKey, RECOVERED_PASSWORD);
+  await until("the recovered vault", () => screenHas(page, "新しいマスターパスワードを設定しました"), 60000);
+  assert.equal(await screenHas(page, "マスターパスワードが正しくありません"), false, "the earlier error is gone");
+  assert.equal((await status(page)).isUnlocked, false, "recovering does not open the vault");
+  assert.deepEqual(await recoveryState(), { enabled: true, keyId: firstKeyId }, "the key stays valid");
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovered");
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("the refusal of the forgotten password", () => screenHas(page, "マスターパスワードが正しくありません"));
+  await submitPassword(page, RECOVERED_PASSWORD, false);
+  await until("the list after the recovery", async () => !(await lockScreenShown(page)) && (await screenHas(page, "画面で追加")));
+  const recoveredSession = JSON.stringify((await status(page)).sessionId);
+  assert.equal((await page.evaluate(`window.passwordManager.fetchEntry(${JSON.stringify(carried.id)}, ${recoveredSession})`)).password, generated, "the items are as they were");
+
+  // Giving up a new key closes it and leaves the key in use; so does a lock while it is shown.
+  await openRecoverySettings();
+  await settingsButton("再発行");
+  await authorize(RECOVERED_PASSWORD);
+  await shownKey();
+  await dialogButton('button[aria-label="閉じる"]');
+  await until("the question", () => page.evaluate(`!!document.querySelector(".confirm-dialog[open]")`));
+  await click(page, "[data-confirm-accept]");
+  await until("the new key given up", () => page.evaluate(`!document.querySelector(".recovery-key-dialog") && !document.querySelector(".recovery-key-lines")`));
+  assert.deepEqual(await recoveryState(), { enabled: true, keyId: firstKeyId });
+  await settingsButton("再発行");
+  await authorize(RECOVERED_PASSWORD);
+  const droppedKey = await shownKey();
+  const droppedPrepared = await settle(page, `window.passwordManager.prepareRecoveryKey({ masterPassword: ${JSON.stringify(RECOVERED_PASSWORD)} }, ${recoveredSession})`);
+  await lockNow();
+  assert.equal(await page.evaluate(`[document.querySelectorAll(".recovery-key-dialog, dialog[open]").length, ${JSON.stringify(droppedKey)}.some((line) => document.body.innerHTML.includes(line))].join()`), "0,false", "a lock takes the key off the screen");
+  const lateConfirm = await settle(page, `window.passwordManager.confirmRecoveryKey(${JSON.stringify({ preparedId: droppedPrepared.value.preparedId, recoveryKey: droppedPrepared.value.lines.join("\n") })}, ${recoveredSession})`);
+  assert.ok(["locked", "changed"].includes(lateConfirm.error), `a key from before the lock: ${JSON.stringify(lateConfirm)}`);
+  assert.deepEqual(await recoveryState(), { enabled: true, keyId: firstKeyId });
+
+  // Reissued: the old key is refused and the new one works.
+  await submitPassword(page, RECOVERED_PASSWORD, false);
+  await until("unlocked again", async () => (await status(page)).isUnlocked && !(await lockScreenShown(page)));
+  await openRecoverySettings();
+  await settingsButton("再発行");
+  await authorize(RECOVERED_PASSWORD);
+  const secondKey = await shownKey();
+  await dialogButton(".dialog-footer .btn--primary");
+  await enterKey(firstKey.join("\n"));
+  await until("the refusal of the old key", () => dialogSays("表示したリカバリーキーと一致しません"));
+  await enterKey(secondKey.join("\n"));
+  await until("the reissued key", () => dialogSays("リカバリーキーを再発行しました"));
+  await closeDialogs();
+  assert.notEqual((await recoveryState()).keyId, firstKeyId);
+  // The master password's change says that the key will not work for the changed vault.
+  await menu(page, "ツール", "マスターパスワードを変更…");
+  await until("the warning about the key", () => screenHas(page, "今のリカバリーキーは、変更後の保管庫では使えません"));
+  await sleep(300);
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-rekey-warning");
+  await click(page, '.vault-maintenance-dialog button[aria-label="閉じる"]');
+  await lockNow();
+  await recover(firstKey, NEW_PASSWORD);
+  await until("the refusal of the old key", () => screenHas(page, "このリカバリーキーでは保管庫を開けません"));
+  await recover(secondKey, NEW_PASSWORD);
+  await until("the recovered vault", () => screenHas(page, "新しいマスターパスワードを設定しました"), 60000);
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("unlocked again", async () => (await status(page)).isUnlocked && !(await lockScreenShown(page)));
+
+  // Turned off: the lock screen says there is no way back, and the desktop refuses the key too.
+  await openRecoverySettings();
+  await settingsButton("無効にする");
+  await until("the warning", () => dialogSays("開く方法がなくなります"));
+  await sleep(300);
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-disable");
+  await authorize(NEW_PASSWORD);
+  await until("the key turned off", () => dialogSays("リカバリーキーを無効にしました"));
+  await closeDialogs();
+  assert.deepEqual(await recoveryState(), { enabled: false });
+  await lockNow();
+  await page.evaluate(`document.querySelector(".lock-forgot").click()`);
+  await until("no way back", () => screenHas(page, "リカバリーキーが有効になっていません"));
+  await screenshot(page, screenshotDirectory, "tauri-shell-recovery-unavailable");
+  const offSession = JSON.stringify((await status(page)).sessionId);
+  result.recoverWhenOff = await settle(page, `window.passwordManager.recoverVault(${JSON.stringify({ recoveryKey: secondKey.join("\n"), newMasterPassword: RECOVERED_PASSWORD, confirmNewMasterPassword: RECOVERED_PASSWORD })}, ${offSession})`);
+  assert.deepEqual(result.recoverWhenOff, { error: "recoveryKeyNotEnabled" });
+  await click(page, ".lock-panel button[data-first]");
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("unlocked again", async () => (await status(page)).isUnlocked && !(await lockScreenShown(page)));
+  assert.equal(keyInFiles([...firstKey, ...secondKey, ...droppedKey]), false);
+  result.recoveryKey = { enabled: true, recovered: true, reissued: true, disabled: true };
 
   // ---- With the tray turned off, closing the window locks the vault, clears this app's copy and exits.
   await menu(page, "ツール", "設定…");

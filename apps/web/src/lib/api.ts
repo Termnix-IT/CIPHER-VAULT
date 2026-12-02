@@ -2,7 +2,8 @@ import type {
   AutoLockPayload, BackupExportPayload, DesktopSettingsPayload, GlobalShortcutPayload, BackupRestorePayload, BackupFile, EntriesGroupPayload, EntryIcon, LanguageSetting, SecurityAudit,
   PasswordGenerationOptions, PasswordGenerationResult, PasswordManagerDesktopApi,
   VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload,
-  VaultSetupPayload, VaultStatus, VaultUnlockPayload, VaultMaintenancePayload
+  PreparedRecoveryKeyPayload, RecoveryKeyAuthorizationPayload, RecoveryKeyConfirmPayload,
+  VaultRecoverPayload, VaultSetupPayload, VaultStatus, VaultUnlockPayload, VaultMaintenancePayload
 } from "@password-manager/shared/types";
 import { AppError } from "./i18n/errors";
 import { VaultClientSession, VaultSessionChangedError } from "./vault-client-session";
@@ -81,6 +82,10 @@ export function setupVault(payload: VaultSetupPayload) {
 }
 export function unlockVault(payload: VaultUnlockPayload) {
   return session.change((id) => desktop().unlockVault(payload, id));
+}
+/** Sets a new master password with the recovery key. The vault stays locked. */
+export function recoverVault(payload: VaultRecoverPayload) {
+  return session.change((id) => desktop().recoverVault(payload, id));
 }
 export function lockVault() {
   const id = session.requireSessionId();
@@ -170,6 +175,21 @@ export function restoreBackup(payload: BackupRestorePayload) {
 }
 export function auditVault() {
   return run((id) => desktop().auditVault(id));
+}
+export function prepareRecoveryKey(payload: RecoveryKeyAuthorizationPayload) {
+  return run((id) => desktop().prepareRecoveryKey(payload, id));
+}
+export function confirmRecoveryKey(payload: RecoveryKeyConfirmPayload) {
+  return run((id) => desktop().confirmRecoveryKey(payload, id));
+}
+export function cancelRecoveryKey(payload: PreparedRecoveryKeyPayload) {
+  return run((id) => desktop().cancelRecoveryKey(payload, id));
+}
+export function saveRecoveryKey(payload: PreparedRecoveryKeyPayload) {
+  return run((id) => desktop().saveRecoveryKey(payload, id));
+}
+export function disableRecoveryKey(payload: RecoveryKeyAuthorizationPayload) {
+  return run((id) => desktop().disableRecoveryKey(payload, id));
 }
 export function copyText(value: string) {
   return run((id) => desktop().copyText(value, id));

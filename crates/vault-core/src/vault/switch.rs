@@ -6,7 +6,7 @@
 //! and so do closing the window and the idle timer. Each step checks before it continues.
 
 use super::{Busy, Storage, Vault, open_storage, recovery_required};
-use crate::crypto::{self, CryptoError, Secret};
+use crate::crypto::{CryptoError, Secret};
 use crate::error::{self, ErrorKind, Result, VaultError};
 use crate::maintenance::{self, Code, Credentials, Hint, Operation, Outcome, Start, Stop, translate};
 use crate::selection::{self, Selection};
@@ -132,7 +132,7 @@ fn sole<T>(mut shared: Arc<T>, deadline: Instant) -> Option<T> {
 fn authenticate_v2(root: &std::path::Path, source: &maintenance::Context, master: &str, active: maintenance::Active<'_>) -> Outcome<Secret> {
     active()?;
     let store = maintenance::open_store(root, source)?;
-    let key = crypto::unwrap_v2_root(store.password_slot(), master.as_bytes(), &source.vault_id, &source.key_id, 1)
+    let key = store.unwrap_password(master.as_bytes())
         .map_err(|error| Stop::Code(if error == CryptoError::Authentication { Code::Authentication } else { Code::Failed }))?;
     active()?;
     Ok(key)

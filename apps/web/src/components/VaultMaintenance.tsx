@@ -11,6 +11,8 @@ export function VaultMaintenance({ status, requested, opened, onClose }: { statu
   const dialog = useRef<HTMLDialogElement>(null), form = useRef<HTMLFormElement>(null), firstInput = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false), alive = useRef(true), source = useRef(""), wasOpened = useRef(false);
   const cancelRequested = useRef(false);
+  // Read before the change: the vault that takes over has no recovery key.
+  const hadRecoveryKey = useRef(false);
   const fallback = (): VaultMaintenanceOperation => "rekey";
   const [operation, setOperation] = useState<VaultMaintenanceOperation>(status.maintenance?.state === "recovery-required" ? "recover" : fallback());
   const [fields, setFields] = useState(empty), [acknowledged, setAcknowledged] = useState(false);
@@ -53,10 +55,12 @@ export function VaultMaintenance({ status, requested, opened, onClose }: { statu
     if (reset && !acknowledged) { setError(t.maintenance.confirmReset); return; }
     const payload = { operation, masterPassword: fields.master, newMasterPassword: fields.next, confirmNewMasterPassword: fields.nextConfirm,
       backupPassphrase: fields.backup, ...(operation !== "recover" ? { confirmBackupPassphrase: fields.backupConfirm } : {}), ...(reset ? { confirmation: "RESET_ALL_DATA" as const } : {}) };
+    hadRecoveryKey.current = status.recoveryKey?.enabled === true;
     source.current = status.sessionId; cancelRequested.current = false; busyRef.current = true; setBusy(true); setError(""); setMessage(""); clearSecrets();
     try {
       const result = await runVaultMaintenance(payload);
-      if (alive.current) setMessage(result.maintenance?.state === "ready" ? t.maintenance.changed : t.maintenance.checkState);
+      if (alive.current) setMessage(result.maintenance?.state !== "ready" ? t.maintenance.checkState
+        : hadRecoveryKey.current && !result.recoveryKey?.enabled ? `${t.maintenance.changed}${t.common.sentenceGap}${t.maintenance.recoveryKeyGone}` : t.maintenance.changed);
     } catch (cause) { if (alive.current) {
       if (cancelRequested.current) setMessage(t.maintenance.cancelled);
       else setError(errorText(cause, t.maintenance.failed));
@@ -88,6 +92,8 @@ export function VaultMaintenance({ status, requested, opened, onClose }: { statu
           {/* Emptying the vault is said as a warning; the other operations only explain what is kept. */}
           {reset ? <div className="dialog-notice dialog-notice--danger" role="note"><WarningIcon /><p>{t.maintenance.leads[operation]}</p></div>
             : <p className="dialog-lead">{t.maintenance.leads[operation]}</p>}
+          {!recover && status.recoveryKey?.enabled && <div className="dialog-notice dialog-notice--warning" role="note"><WarningIcon />
+            <p><strong>{t.maintenance.recoveryKeyStops}</strong>{t.common.sentenceGap}{t.maintenance.recoveryKeyStopsNote}</p></div>}
           {/* The labels stay siblings, in this order; space, not headings, sets the current password, the new one and the recovery one apart. */}
           <div className="maintenance-fields">
             <label className="vault-tool-field">{recover ? t.maintenance.masterBefore : t.maintenance.masterCurrent}

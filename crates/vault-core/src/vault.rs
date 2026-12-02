@@ -7,6 +7,7 @@
 //! Before each operation, and again under the write lock, the data directory must still select
 //! the same file; otherwise the vault fails closed until the app restarts, as in the TypeScript app.
 
+mod recovery;
 mod switch;
 
 use crate::audit;
@@ -30,19 +31,21 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// The copy of a vault before list icons moved into its entries, beside the vault file.
 pub const BEFORE_V4: &str = "before-v4.sqlite";
 /// The copy that still opens in releases without favorites and last-use dates.
 pub const BEFORE_V5: &str = "before-v5.sqlite";
+/// The copy that opens in releases without recovery keys.
+pub const BEFORE_V6: &str = "before-v6.sqlite";
 /// How long the steps of one read go on without looking at the vault's files again.
 const READ_CONTEXT_INTERVAL: Duration = Duration::from_millis(50);
 
 enum Storage {
     /// No vault has been created yet. A legacy file may be there, which this release does not open.
     Empty { legacy_found: bool },
-    V2 { store: Arc<Mutex<V2Store>>, identity: FileIdentity, vault_id: String, key_id: String },
+    V2 { store: Arc<Mutex<V2Store>>, identity: FileIdentity, vault_id: String, key_id: String, recovery_slot_id: Arc<Mutex<Option<String>>> },
     /// A switch between formats was interrupted, or the files do not agree. The vault stays locked.
     /// `operation` names the switch that can finish it, when the files tell.
     RecoveryRequired { operation: Option<&'static str> },
@@ -55,7 +58,13 @@ fn open_storage(root: &Path) -> Result<Storage> {
     Ok(match selection::inspect(root) {
         Ok(Selection::Empty { legacy_found }) => Storage::Empty { legacy_found },
         Ok(Selection::V2 { database, vault_id, key_id }) => match V2Store::open(&database, &vault_id, &key_id) {
-            Some(store) => Storage::V2 { identity: files::identity(&database).map_err(|_| open_failed())?, store: Arc::new(Mutex::new(store)), vault_id, key_id },
+            Some(store) => match store.recovery_slot() {
+                Ok(slot) => Storage::V2 {
+                    identity: files::identity(&database).map_err(|_| open_failed())?, store: Arc::new(Mutex::new(store)),
+                    vault_id, key_id, recovery_slot_id: Arc::new(Mutex::new(slot.map(|slot| slot.id))),
+                },
+                Err(_) => recovery_required(root),
+            },
             None => recovery_required(root),
         },
         Err(_) => recovery_required(root),
@@ -178,16 +187,6 @@ fn v2_entry(id: &str, fields: &Value, created_at: &Value, updated_at: &str, pass
     Value::Object(entry)
 }
 
-/// Wipes the texts of an entry that is no longer needed.
-fn wipe(value: &mut Value) {
-    match value {
-        Value::String(text) => text.zeroize(),
-        Value::Array(items) => items.iter_mut().for_each(wipe),
-        Value::Object(fields) => fields.values_mut().for_each(wipe),
-        _ => {}
-    }
-}
-
 fn invalid_entry() -> VaultError {
     VaultError::bad_request(ErrorKind::EntryInvalid)
 }
@@ -197,6 +196,10 @@ impl Vault {
     /// vault the app waits for setup, and a vault that needs recovery opens locked.
     pub fn open(data_directory: &Path) -> Result<Self> {
         Self::open_with_clock(data_directory, Box::new(Stamp::now))
+    }
+
+    pub fn data_directory(&self) -> &Path {
+        &self.root
     }
 
     pub fn open_with_clock(data_directory: &Path, clock: Clock) -> Result<Self> {
@@ -310,8 +313,18 @@ impl Vault {
 
     /// getVaultStatus
     pub fn status(&self) -> Result<Value> {
-        let (state, idle_timeout) = self.session_at(|session, now| (session.state(now), session.idle_timeout()));
-        let maintenance = match &*self.storage() {
+        let (state, idle_timeout, storage, recovery) = self.session_at(|session, now| {
+            let storage = self.storage();
+            let recovery = match &*storage {
+                Storage::V2 { recovery_slot_id, .. } => Some(match recovery_slot_id.lock().unwrap().as_deref() {
+                    Some(id) => json!({ "enabled": true, "keyId": crate::recovery_key::short_id(id) }),
+                    None => json!({ "enabled": false }),
+                }),
+                _ => None,
+            };
+            (session.state(now), session.idle_timeout(), storage, recovery)
+        });
+        let maintenance = match &*storage {
             Storage::Empty { .. } | Storage::V2 { .. } => json!({ "state": "ready", "format": "v2" }),
             Storage::RecoveryRequired { operation } => {
                 let mut state = json!({ "state": "recovery-required", "format": "unknown", "operation": "recover" });
@@ -323,7 +336,7 @@ impl Vault {
             Storage::Running { format, operation, source_session_id } => json!({ "state": "running", "format": format, "operation": operation, "sourceSessionId": source_session_id }),
         };
         let mut status = json!({
-            "isConfigured": self.is_configured()?, "sessionId": state.session_id, "isUnlocked": state.is_unlocked,
+            "isConfigured": !matches!(*storage, Storage::Empty { .. }), "sessionId": state.session_id, "isUnlocked": state.is_unlocked,
             "autoLockMinutes": idle_timeout.map(|timeout| timeout.as_secs() / 60),
             "idleTimeoutMs": idle_timeout.map(|timeout| timeout.as_millis() as u64),
         });
@@ -331,7 +344,10 @@ impl Vault {
             status["lockReason"] = json!(reason.as_str());
         }
         status["maintenance"] = maintenance;
-        if matches!(*self.storage(), Storage::Empty { legacy_found: true }) {
+        if let Some(recovery) = recovery {
+            status["recoveryKey"] = recovery;
+        }
+        if matches!(*storage, Storage::Empty { legacy_found: true }) {
             status["legacyVaultFound"] = json!(true);
         }
         Ok(status)
@@ -360,8 +376,12 @@ impl Vault {
         self.session_at(|current, now| current.key(session, now))
     }
 
-    fn install_key(&self, key: Secret) {
-        self.session_at(|session, now| session.unlock(key, now));
+    fn install_key(&self, expected: &str, key: Secret) -> Result<()> {
+        self.session_at(|session, now| {
+            session.require_generation(expected, now)?;
+            session.unlock(key, now);
+            Ok(())
+        })
     }
 
     /// requireUnlockedVault in entry-service.ts.
@@ -372,11 +392,11 @@ impl Vault {
     }
 
     /// handleControl in desktop-main.ts: the request must come from the current session.
-    fn control<T>(&self, session_id: Option<&Value>, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    fn control<T>(&self, session_id: Option<&Value>, action: impl FnOnce(&str) -> Result<T>) -> Result<T> {
         self.available()?;
         let expected = parse_session_id(session_id)?;
         self.require_generation(&expected)?;
-        action()
+        action(&expected)
     }
 
     /// handleSession in desktop-main.ts: the desktop's check runs inside withVaultSession, before
@@ -456,7 +476,7 @@ impl Vault {
                 Some(Value::String(password)) if entry.get("type").is_none() => Ok(Zeroizing::new(password)),
                 _ => Err(VaultError::bad_request(ErrorKind::PasswordNotDraggable)),
             };
-            wipe(&mut entry);
+            input::wipe_texts(&mut entry);
             password
         })
     }
@@ -497,17 +517,16 @@ impl Vault {
     /// it. A lock during the key derivation stops it before anything is written; a lock after
     /// that leaves the new vault selected and locked.
     pub fn setup(&self, session_id: Option<&Value>, payload: Option<&Value>) -> Result<Value> {
-        self.control(session_id, || {
+        self.control(session_id, |intent| {
             self.assert_maintenance_ready()?;
             self.assert_current()?;
             if self.is_configured()? {
                 return Err(VaultError::conflict(ErrorKind::VaultAlreadySetUp));
             }
             let password = Zeroizing::new(input::parse_master_password(payload, true)?);
-            let intent = self.session_at(|session, now| session.id(now));
             self.guard.run(|| self.now().monotonic, || {
                 let current = || -> Result<()> {
-                    self.require_generation(&intent)?;
+                    self.require_generation(intent)?;
                     self.assert_current()
                 };
                 let created = maintenance::create(&self.root, &password, &|| current().map_err(maintenance::Stop::Error));
@@ -528,8 +547,7 @@ impl Vault {
                 }
                 let idle_timeout = settings::setup(&self.root);
                 self.session.lock().unwrap().set_idle_timeout(idle_timeout);
-                self.require_generation(&intent)?;
-                self.install_key(root);
+                self.install_key(intent, root)?;
                 self.status()
             })
         })
@@ -537,30 +555,29 @@ impl Vault {
 
     /// unlockVault
     pub fn unlock(&self, session_id: Option<&Value>, payload: Option<&Value>) -> Result<Value> {
-        self.control(session_id, || {
+        self.control(session_id, |intent| {
             self.assert_maintenance_ready()?;
             self.assert_current()?;
             let store = self.v2().ok_or_else(|| VaultError::bad_request(ErrorKind::VaultNotSetUp))?;
-            self.unlock_v2(&store, payload)?;
+            self.unlock_v2(&store, intent, payload)?;
             self.adopt_icon_file(&store);
             self.status()
         })
     }
 
     /// unlockV2Vault: no key is installed until every current entry authenticates and validates.
-    fn unlock_v2(&self, store: &Mutex<V2Store>, payload: Option<&Value>) -> Result<()> {
+    fn unlock_v2(&self, store: &Mutex<V2Store>, intent: &str, payload: Option<&Value>) -> Result<()> {
         let password = Zeroizing::new(input::parse_master_password(payload, false)?);
-        let intent = self.session_at(|session, now| session.id(now));
-        let (slot, vault_id, key_id) = {
-            let store = store.lock().unwrap();
-            (store.password_slot().to_string(), store.vault_id().to_string(), store.key_id().to_string())
-        };
         self.guard.run(|| self.now().monotonic, || {
             let settle = || -> Result<()> {
-                self.require_generation(&intent)?;
+                self.require_generation(intent)?;
                 self.assert_current()
             };
-            let root = match crypto::unwrap_v2_root(&slot, password.as_bytes(), &vault_id, &key_id, 1) {
+            let (slot, vault_id, key_id) = {
+                let store = store.lock().unwrap();
+                (store.password_slot(), store.vault_id().to_string(), store.key_id().to_string())
+            };
+            let root = match slot.map_err(|_| CryptoError::Format).and_then(|slot| slot.unwrap(password.as_bytes(), &vault_id, &key_id)) {
                 Ok(root) => root,
                 Err(error) => {
                     settle()?;
@@ -583,8 +600,7 @@ impl Vault {
                 Err(StoreError::Conflict) => return Err(not_found()),
                 Err(_) => return Err(self.fail()),
             }
-            self.install_key(root);
-            Ok(())
+            self.install_key(intent, root)
         })
     }
 
@@ -731,14 +747,19 @@ impl Vault {
             Err(StoreError::Conflict.into())
         };
         active()?;
-        result.map_err(|failure| match failure {
+        result.map_err(|failure| self.v2_error(failure))
+    }
+
+    fn v2_error(&self, failure: Failure) -> VaultError {
+        match failure {
             Failure::User(error) => error,
             Failure::Store(StoreError::Conflict) => VaultError::conflict(ErrorKind::WriteConflict),
             Failure::Store(StoreError::KeyLimit) => VaultError::conflict(ErrorKind::KeyLimit),
             Failure::Store(StoreError::EntryLimit) => VaultError::too_large(ErrorKind::EntryLimit),
+            Failure::Store(StoreError::RecoverySlotChanged) => VaultError::conflict(ErrorKind::RecoveryKeyExpired),
             Failure::Store(StoreError::Cancelled) => changed(),
             Failure::Store(StoreError::Invalid) => self.fail(),
-        })
+        }
     }
 
     /// mutation in v2-vault-service.ts.

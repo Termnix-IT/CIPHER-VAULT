@@ -74,6 +74,7 @@ pub struct SessionState {
 
 pub struct Session {
     key: Option<Secret>,
+    pub(crate) prepared_recovery: Option<crate::recovery_key::Prepared>,
     id: String,
     lock_reason: Option<LockReason>,
     activity: Stamp,
@@ -95,7 +96,7 @@ fn new_id() -> String {
 
 impl Session {
     pub fn new(now: Stamp) -> Self {
-        Self { key: None, id: new_id(), lock_reason: None, activity: now, observed: now, idle_timeout: Some(DEFAULT_IDLE_TIMEOUT) }
+        Self { key: None, prepared_recovery: None, id: new_id(), lock_reason: None, activity: now, observed: now, idle_timeout: Some(DEFAULT_IDLE_TIMEOUT) }
     }
 
     /// Changes the deadline measured from the last activity, so a shorter time can expire at once.
@@ -119,6 +120,7 @@ impl Session {
 
     /// Installs a key and starts a new session. The previous key is dropped, and `Zeroizing` clears it.
     pub fn unlock(&mut self, key: Secret, now: Stamp) {
+        self.prepared_recovery = None;
         self.key = Some(key);
         self.id = new_id();
         self.lock_reason = None;
@@ -128,6 +130,7 @@ impl Session {
 
     /// Even a lock while already locked invalidates pending setup, unlock and reset requests.
     pub fn lock(&mut self, reason: LockReason) {
+        self.prepared_recovery = None;
         self.key = None;
         self.id = new_id();
         self.lock_reason = Some(reason);

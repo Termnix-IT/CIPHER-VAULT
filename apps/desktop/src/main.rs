@@ -23,6 +23,7 @@ mod global_hotkey;
 mod i18n;
 mod os_events;
 mod password_drag;
+mod recovery_kit;
 mod single_instance;
 mod tray;
 mod updates;
@@ -292,6 +293,61 @@ async fn vault_setup(vault: State<'_, Shared>, session_id: Option<Value>, payloa
 #[tauri::command]
 async fn vault_unlock(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.unlock(session_id.as_ref(), payload.as_ref())).await
+}
+
+struct RecoveryPayload(Option<Value>);
+
+impl Drop for RecoveryPayload {
+    fn drop(&mut self) {
+        if let Some(value) = &mut self.0 {
+            cipher_vault_core::input::wipe_texts(value);
+        }
+    }
+}
+
+impl RecoveryPayload {
+    fn as_ref(&self) -> Option<&Value> {
+        self.0.as_ref()
+    }
+}
+
+#[tauri::command]
+async fn recovery_key_prepare(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| vault.prepare_recovery_key(session_id.as_ref(), payload.as_ref())).await
+}
+
+#[tauri::command]
+async fn recovery_key_confirm(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| vault.confirm_recovery_key(session_id.as_ref(), payload.as_ref())).await
+}
+
+#[tauri::command]
+async fn recovery_key_cancel(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    run(vault, move |vault| vault.cancel_recovery_key(session_id.as_ref(), payload.as_ref())).await
+}
+
+#[tauri::command]
+async fn recovery_key_save(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, window: WebviewWindow, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    run(vault, move |vault| {
+        vault.save_recovery_key(session_id.as_ref(), payload.as_ref(), |kit, current| {
+            recovery_kit::save(&window, vault.data_directory(), desktop.language.get().texts(), kit, current)
+        })
+    }).await
+}
+
+#[tauri::command]
+async fn recovery_key_disable(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| vault.disable_recovery_key(session_id.as_ref(), payload.as_ref())).await
+}
+
+#[tauri::command]
+async fn vault_recover(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| vault.recover(session_id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
@@ -1128,6 +1184,12 @@ fn main() {
             vault_unlock,
             vault_lock,
             vault_maintenance,
+            recovery_key_prepare,
+            recovery_key_confirm,
+            recovery_key_cancel,
+            recovery_key_save,
+            recovery_key_disable,
+            vault_recover,
             entries_list,
             entries_get,
             entries_create,

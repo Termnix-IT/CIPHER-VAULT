@@ -10,6 +10,7 @@ import { LockScreen } from "./pages/LockScreen";
 import { VaultDashboard, type CopyNotice } from "./pages/VaultDashboard";
 import { CompactView } from "./pages/CompactView";
 import { AppMenu } from "./components/AppMenu";
+import { RecoveryKeyDialog, type RecoveryKeyPurpose } from "./components/RecoveryKeyDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { VaultSessionChangedError } from "./lib/vault-client-session";
 import { applyDesignMode, readDesignMode, saveDesignMode, type DesignMode } from "./lib/design-mode";
@@ -66,6 +67,7 @@ export function App() {
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recoveryKeyPurpose, setRecoveryKeyPurpose] = useState<RecoveryKeyPurpose | null>(null);
   // Whether the close button puts the window in the tray; the title bar names what it does.
   const [closeToTray, setCloseToTray] = useState(false);
   // Off until the settings say otherwise, so a failed read never offers the drag.
@@ -101,7 +103,7 @@ export function App() {
       setIsFormOpen(false); setIsEditingEntry(false); setHasUnsavedChanges(false);
       setIsLoadingEntries(false); setIsLoadingEntryDetail(false);
       setIsCreatingEntry(false); setIsUpdatingEntry(false); setIsDeletingEntry(false); setIsGeneratingPassword(false);
-      clearError(); setSettingsOpen(false); lastUseRecord.current.clear(); dismissConfirms();
+      clearError(); setSettingsOpen(false); setRecoveryKeyPurpose(null); lastUseRecord.current.clear(); dismissConfirms();
       const minutes = state.autoLockMinutes ?? previous?.autoLockMinutes;
       const idleMinutes = typeof minutes === "number" ? minutes : null;
       const reason = state.lockReason;
@@ -756,10 +758,13 @@ export function App() {
           searchFocusRequest={searchFocusRequest}
         />
       ) : (
+        // Locking a locked vault starts a new session too, and leaves nothing that was typed.
         <LockScreen
+          key={vaultStatus.sessionId}
           onDirtyChange={setHasUnsavedChanges}
           isConfigured={vaultStatus.isConfigured}
           legacyVaultFound={vaultStatus.legacyVaultFound}
+          recoveryKey={vaultStatus.recoveryKey}
           isSubmitting={isSubmitting}
           errorMessage={errorMessage}
           notice={lockNotice?.text()}
@@ -767,7 +772,11 @@ export function App() {
         />
       )}
       <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onSaved={showNotice}
-        onDesktopSettings={showDesktopSettings} language={languageState} onLanguageChange={handleLanguageChange} />
+        onDesktopSettings={showDesktopSettings} language={languageState} onLanguageChange={handleLanguageChange}
+        recoveryKey={vaultStatus.recoveryKey} onRecoveryKey={setRecoveryKeyPurpose} />
+      {/* After the settings, so it lies over them. It is gone, with the key it shows, as soon as the vault locks. */}
+      {vaultStatus.isUnlocked && recoveryKeyPurpose && <RecoveryKeyDialog key={vaultStatus.sessionId} purpose={recoveryKeyPurpose}
+        onClose={() => setRecoveryKeyPurpose(null)} />}
       <ConfirmHost />
       <VaultMaintenance status={vaultStatus} requested={maintenanceRequest} opened={maintenanceOpened || maintenanceRequired} onClose={() => setMaintenanceOpened(false)} />
       {unlockVeil && <div className="unlock-veil" aria-hidden="true"

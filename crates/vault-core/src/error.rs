@@ -123,6 +123,7 @@ error_kinds! {
     MaintenanceRequiresVault => "maintenanceRequiresVault",
     MaintenanceUnavailable => "maintenanceUnavailable",
     MasterPasswordTooShort => "masterPasswordTooShort",
+    NewMasterPasswordMismatch => "newMasterPasswordMismatch",
     PasswordCharacterTypeNotBoolean => "passwordCharacterTypeNotBoolean",
     PasswordCharacterTypeRequired => "passwordCharacterTypeRequired",
     PasswordGenerationFailed => "passwordGenerationFailed",
@@ -130,6 +131,11 @@ error_kinds! {
     PasswordRequired => "passwordRequired",
     RandomUnavailable => "randomUnavailable",
     RecoveryConfirmationMismatch => "recoveryConfirmationMismatch",
+    RecoveryKeyExpired => "recoveryKeyExpired",
+    RecoveryKeyFormatInvalid => "recoveryKeyFormatInvalid",
+    RecoveryKeyMismatch => "recoveryKeyMismatch",
+    RecoveryKeyNotEnabled => "recoveryKeyNotEnabled",
+    RecoveryKeyRejected => "recoveryKeyRejected",
     RecoveryRequired => "recoveryRequired",
     RequestTooLarge => "requestTooLarge",
     ResetConfirmationRequired => "resetConfirmationRequired",
@@ -158,6 +164,7 @@ error_kinds! {
     GroupNameReserved { name: &'static str } => "groupNameReserved", json!({ "name": name });
     NameUnavailable { label: String } => "nameUnavailable", json!({ "label": label });
     NotText { field: Field } => "notText", json!({ "field": field.code() });
+    RecoveryKeyLineInvalid { line: usize } => "recoveryKeyLineInvalid", json!({ "line": line });
     TextTooLong { field: Field, max_bytes: usize } => "textTooLong", json!({ "field": field.code(), "maxBytes": max_bytes });
     TooManyAttempts { seconds: u64 } => "tooManyAttempts", json!({ "seconds": seconds });
 }

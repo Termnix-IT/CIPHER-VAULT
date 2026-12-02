@@ -58,7 +58,7 @@ fn verify_in_v2(entries: Vec<Value>, active: Active<'_>) -> Outcome<Vec<Value>> 
     drop(store);
     active()?;
     let store = V2Store::open_read_only(&file, &context.vault_id, &context.key_id).ok_or(Code::Failed)?;
-    let reopened = crypto::unwrap_v2_root(store.password_slot(), password.as_bytes(), &context.vault_id, &context.key_id, 1).or_else(|_| failed())?;
+    let reopened = store.unwrap_password(password.as_bytes()).or_else(|_| failed())?;
     same(&reopened.as_slice(), &root.as_slice())?;
     let mut restored = Vec::new();
     for (id, _) in store.entries()? {

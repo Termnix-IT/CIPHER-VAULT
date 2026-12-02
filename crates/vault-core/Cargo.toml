@@ -17,7 +17,7 @@ rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 scrypt = { version = "0.12", default-features = false }
 # Keeps object keys in the order written, as JSON.stringify does.
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.11"
+sha2 = { version = "0.11", features = ["zeroize"] }
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 # Password strength for the audit. The Electron app used zxcvbn-ts; docs/設計.md lists the differences.

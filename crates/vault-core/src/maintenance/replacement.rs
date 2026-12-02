@@ -67,7 +67,7 @@ pub fn read_transition(root: &Path) -> Outcome<Transition> {
         };
         let (source_count, target_count, source_uses) = (object["sourceCount"].as_u64()?, object["targetCount"].as_u64()?, object["sourceUses"].as_u64()?);
         let ids = [&source.vault_id, &source.key_id];
-        if object["format"] != "CIPHER-VAULT-TRANSITION" || object["version"] != 1 || target.vault_id == target.key_id || ids.contains(&&target.vault_id) || ids.contains(&&target.key_id)
+        if object["format"] != "CIPHER-VAULT-TRANSITION" || object["version"] != 1 || target.slot_revision != 1 || target.vault_id == target.key_id || ids.contains(&&target.vault_id) || ids.contains(&&target.key_id)
             || source_count > MAX_ENTRIES as u64 || target_count != if reset { 0 } else { source_count } || source_uses < source_count || source_uses > MAX_USES
         {
             return None;
@@ -153,7 +153,8 @@ fn export_backup(file: &Path, entries: &[Value], passphrase: &str, active: Activ
 /// verifySnapshot: the copy opens with the old password to the same key, count and entries.
 fn verify_snapshot(file: &Path, context: &Context, password: &str, root: &[u8], entries: &[Value], uses: i64, active: Active<'_>) -> Outcome<()> {
     let store = V2Store::open_read_only(file, &context.vault_id, &context.key_id).ok_or(Code::Failed)?;
-    let key = crypto::unwrap_v2_root(store.password_slot(), password.as_bytes(), &context.vault_id, &context.key_id, 1).or_else(|_| failed())?;
+    same(&store.password_slot()?.revision, &context.slot_revision)?;
+    let key = store.unwrap_password(password.as_bytes()).or_else(|_| failed())?;
     active()?;
     same(&key.as_slice(), &root)?;
     same(&store.encryption_count()?, &uses)?;
@@ -263,6 +264,7 @@ fn replace_checked(
     let source_store = open_store(root, &source)?;
     let source_locker = locker(&source_path)?;
     source_locker.execute_batch("BEGIN IMMEDIATE")?;
+    same(&source_store.password_slot()?.revision, &source.slot_revision)?;
     active()?;
     if transition.is_none() {
         selected_source(&saved_globals)?;
@@ -275,7 +277,7 @@ fn replace_checked(
     let wrong = || VaultError::new(401, ErrorKind::VaultAuthenticationFailed);
     // The unlock guard counts authentication failures, and replace classifies the other statuses.
     let source_key = authenticate(&|| {
-        let key = match crypto::unwrap_v2_root(source_store.password_slot(), credentials.master.as_bytes(), &source.vault_id, &source.key_id, 1) {
+        let key = match source_store.unwrap_password(credentials.master.as_bytes()) {
             Ok(key) => key,
             Err(CryptoError::Authentication) => return Err(wrong()),
             Err(_) => return Err(VaultError::new(503, ErrorKind::MaintenanceFailed)),
@@ -355,8 +357,11 @@ fn replace_checked(
     V2Store::open_read_only(&files.database, &target.vault_id, &target.key_id).ok_or(Code::Failed)?;
     let target_locker = locker(&files.database)?;
     target_locker.execute_batch("BEGIN IMMEDIATE")?;
-    let target_store = V2Store::open_read_only(&files.database, &target.vault_id, &target.key_id).ok_or(Code::Failed)?;
-    let reopened = crypto::unwrap_v2_root(target_store.password_slot(), credentials.new.as_bytes(), &target.vault_id, &target.key_id, 1).map_err(|error| {
+    let target_store = open_store(root, &target)?;
+    if target_store.schema_version()? >= crate::v2::KEY_SLOT_SCHEMA_VERSION {
+        return failed();
+    }
+    let reopened = target_store.unwrap_password(credentials.new.as_bytes()).map_err(|error| {
         Stop::Code(if error == CryptoError::Authentication { Code::Authentication } else { Code::Failed })
     })?;
     active()?;
@@ -366,7 +371,7 @@ fn replace_checked(
     if reopened.as_slice() == source_key.as_slice() {
         return failed();
     }
-    refuses(target_store.password_slot(), credentials.master, &target)?;
+    refuses(&target_store, credentials.master)?;
     active()?;
     let actual = read_entries(&target_store, &reopened, active, true, Some(&source_key))?;
     same(&actual, &if reset { Vec::new() } else { original.clone() })?;
@@ -438,4 +443,33 @@ fn replace_checked(
     drop(source_locker);
     drop(source_store);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::TemporaryDirectory;
+
+    #[test]
+    fn old_journals_still_have_the_same_bytes_and_only_the_source_revision_can_grow() {
+        let root = TemporaryDirectory::new();
+        let journal = root.0.join(selection::TRANSITION);
+        let hashes: Map<_, _> = HASHES.into_iter().map(|name| (name.to_string(), json!("0".repeat(64)))).collect();
+        let original = json!({
+            "format": "CIPHER-VAULT-TRANSITION", "version": 1, "mode": "rekey",
+            "source": { "vaultId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "keyId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "slotRevision": 1 },
+            "target": { "vaultId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "keyId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "slotRevision": 1 },
+            "sourceCount": 1, "targetCount": 1, "sourceUses": 1, "hashes": hashes,
+        });
+        let bytes = original.to_string();
+        std::fs::write(&journal, &bytes).unwrap();
+        assert_eq!(read_transition(&root.0).unwrap().json().to_string(), bytes);
+        for (source, target, valid) in [(0, 1, false), (u64::from(u32::MAX), 1, true), (u64::from(u32::MAX) + 1, 1, false), (1, 2, false)] {
+            let mut edited = original.clone();
+            edited["source"]["slotRevision"] = json!(source);
+            edited["target"]["slotRevision"] = json!(target);
+            std::fs::write(&journal, edited.to_string()).unwrap();
+            assert_eq!(read_transition(&root.0).is_ok(), valid);
+        }
+    }
 }

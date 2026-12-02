@@ -1,9 +1,12 @@
 //! The texts Windows shows for this app: the tray, the save dialog, the drag image and the startup
 //! errors. The screen's own texts are in `apps/web/src/lib/i18n`, and the core has none.
 
+use cipher_vault_core::recovery_key::RecoveryKit;
 use serde_json::{Value, json};
+use std::fmt::Write;
 use std::sync::atomic::{AtomicU8, Ordering};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -102,6 +105,12 @@ pub struct Texts {
     pub tray_notice: &'static str,
     pub backup_dialog: &'static str,
     pub backup_files: &'static str,
+    pub recovery_dialog: &'static str,
+    pub recovery_files: &'static str,
+    recovery_title: &'static str,
+    recovery_key_id: &'static str,
+    recovery_date: &'static str,
+    recovery_instructions: [&'static str; 3],
     pub password: &'static str,
     pub electron_running: &'static str,
     pub folder_failed: &'static str,
@@ -111,6 +120,23 @@ pub struct Texts {
     pub webview_policy: &'static str,
     pub webview_settings: &'static str,
     pub window_failed: &'static str,
+}
+
+impl Texts {
+    /// Build the file in one buffer so no intermediate string holds the printed key.
+    pub fn recovery_kit(&self, kit: &RecoveryKit) -> Zeroizing<String> {
+        let mut text = Zeroizing::new(String::with_capacity(1024));
+        write!(*text, "\u{feff}{}\r\n{}: {}\r\n{}: {}\r\n\r\n", self.recovery_title, self.recovery_key_id, kit.key_id, self.recovery_date, kit.date).expect("writing to a String");
+        for (index, line) in kit.lines.iter().enumerate() {
+            write!(*text, "{}: {}\r\n", index + 1, line).expect("writing to a String");
+        }
+        text.push_str("\r\n");
+        for instruction in self.recovery_instructions {
+            text.push_str(instruction);
+            text.push_str("\r\n");
+        }
+        text
+    }
 }
 
 static JA: Texts = Texts {
@@ -123,6 +149,16 @@ static JA: Texts = Texts {
     tray_notice: "タスクトレイで動作しています。終了するときは、アイコンを右クリックして「アプリを終了」を選んでください。",
     backup_dialog: "バックアップの保存先",
     backup_files: "CIPHER VAULT バックアップ",
+    recovery_dialog: "リカバリーキーの保存先",
+    recovery_files: "テキストファイル",
+    recovery_title: "CIPHER VAULT リカバリーキー",
+    recovery_key_id: "キーID",
+    recovery_date: "作成日",
+    recovery_instructions: [
+        "マスターパスワードを忘れたときに、ロック画面の「マスターパスワードを忘れた場合」からこのキーを入力してください。",
+        "このキーと保管庫のファイルがあれば、誰でも保管庫を開けます。このファイルを、保管庫のあるパソコンとは別の安全な場所へ移してください。",
+        "マスターパスワードを変更するか保管庫を空にすると、このキーは変更後の保管庫では使えなくなります。",
+    ],
     password: "パスワード",
     electron_running: "Electron版のCIPHER VAULTが起動しています。同じ保管庫を同時に開かないよう、Electron版を終了してから起動してください。",
     folder_failed: "保管庫のフォルダを開けないため、起動できません。",
@@ -144,6 +180,16 @@ static EN: Texts = Texts {
     tray_notice: "CIPHER VAULT is running in the tray. To quit, right-click the icon and choose “Quit app”.",
     backup_dialog: "Save the backup",
     backup_files: "CIPHER VAULT backup",
+    recovery_dialog: "Save the recovery key",
+    recovery_files: "Text files",
+    recovery_title: "CIPHER VAULT recovery key",
+    recovery_key_id: "Key ID",
+    recovery_date: "Created",
+    recovery_instructions: [
+        "If you forget your master password, choose “Forgot your master password?” on the lock screen and enter this key.",
+        "Anyone with this key and the vault file can open your vault. Move this file to a safe place away from the computer where your vault is stored.",
+        "If you change your master password or empty the vault, this key will no longer work with the changed vault.",
+    ],
     password: "Password",
     electron_running: "The Electron version of CIPHER VAULT is running. Quit it first, so the same vault isn't open twice.",
     folder_failed: "CIPHER VAULT can't start because the vault's folder couldn't be opened.",

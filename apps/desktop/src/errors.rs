@@ -35,6 +35,8 @@ desktop_errors! {
     OperationFailed => "operationFailed",
     OsSessionUnavailable => "osSessionUnavailable",
     Quitting => "quitting",
+    RecoveryKeySaveFailed => "recoveryKeySaveFailed",
+    RecoveryKeySaveLocation => "recoveryKeySaveLocation",
     ReleasePageOpenFailed => "releasePageOpenFailed",
     SettingsSaveFailed => "settingsSaveFailed",
     ShortcutInUse => "shortcutInUse",

@@ -23,6 +23,8 @@ pub(crate) const CIPHER: &str = "aes-256-gcm";
 const V2_PROFILE: &str = "scrypt-n17-r8-p1-k32";
 pub const V2_WRAP_INFO: &str = "CIPHER-VAULT/v2/password-wrap";
 pub const V2_ENTRY_INFO: &str = "CIPHER-VAULT/v2/entry";
+pub const V2_RECOVERY_INFO: &str = "CIPHER-VAULT/v2/recovery-wrap";
+const V2_RECOVERY_PROFILE: &str = "hkdf-sha256-k32";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CryptoError {
@@ -162,6 +164,12 @@ pub fn v2_entry_aad(vault_id: &str, key_id: &str, entry_id: &str, revision: u64)
         .into_bytes()
 }
 
+pub fn v2_key_slot_aad(vault_id: &str, key_id: &str, slot_id: &str, salt: &str) -> Vec<u8> {
+    json!(["CIPHER-VAULT", 2, "key-slot", vault_id, key_id, "recovery", slot_id, V2_RECOVERY_PROFILE, salt])
+        .to_string()
+        .into_bytes()
+}
+
 fn exact_object<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a Map<String, Value>> {
     let object = value.as_object().ok_or(CryptoError::Format)?;
     let matches = object.len() == fields.len() && fields.iter().all(|field| object.contains_key(*field));
@@ -244,6 +252,60 @@ pub fn wrap_v2_root(root: &[u8], password: &[u8], vault_id: &str, key_id: &str, 
         "kdf": { "profile": V2_PROFILE, "salt": salt_text }, "iv": STANDARD.encode(iv), "tag": STANDARD.encode(tag), "data": STANDARD.encode(data)
     })
     .to_string())
+}
+
+struct RecoveryEnvelope<'a> {
+    salt_text: &'a str,
+    salt: Vec<u8>,
+    iv: Vec<u8>,
+    tag: Vec<u8>,
+    data: Vec<u8>,
+}
+
+fn recovery_envelope<'a>(value: &'a Value, vault_id: &str, key_id: &str, slot_id: &str) -> Result<RecoveryEnvelope<'a>> {
+    let envelope = exact_object(value, &["cryptoVersion", "cipher", "vaultId", "keyId", "slotId", "slotKind", "kdf", "iv", "tag", "data"])?;
+    let header = v2_header(envelope)?;
+    require(text(envelope, "slotKind")? == "recovery")?;
+    let kdf = exact_object(&envelope["kdf"], &["profile", "salt"])?;
+    require(text(kdf, "profile")? == V2_RECOVERY_PROFILE)?;
+    if header != (vault_id, key_id) || text(envelope, "slotId")? != slot_id {
+        return Err(CryptoError::ContextMismatch);
+    }
+    require([vault_id, key_id, slot_id].into_iter().all(crate::selection::is_vault_uuid))?;
+    let salt_text = text(kdf, "salt")?;
+    Ok(RecoveryEnvelope {
+        salt_text,
+        salt: decode_base64(salt_text, Some(KEY_BYTES))?,
+        iv: decode_base64(text(envelope, "iv")?, Some(IV_BYTES))?,
+        tag: decode_base64(text(envelope, "tag")?, Some(TAG_BYTES))?,
+        data: decode_base64(text(envelope, "data")?, Some(KEY_BYTES))?,
+    })
+}
+
+pub(crate) fn validate_recovery_envelope(envelope: &str, vault_id: &str, key_id: &str, slot_id: &str) -> Result<()> {
+    recovery_envelope(&parse_json(envelope)?, vault_id, key_id, slot_id).map(|_| ())
+}
+
+/// The recovery secret already has 256 random bits, so it only needs purpose separation.
+pub fn wrap_recovery_root(root: &[u8], key: &[u8], vault_id: &str, key_id: &str, slot_id: &str, salt: &[u8], iv: &[u8]) -> Result<String> {
+    require(root.len() == KEY_BYTES && key.len() == KEY_BYTES && salt.len() == KEY_BYTES)?;
+    require([vault_id, key_id, slot_id].into_iter().all(crate::selection::is_vault_uuid))?;
+    let salt_text = STANDARD.encode(salt);
+    let wrap_key = derive_purpose_key(key, salt, V2_RECOVERY_INFO)?;
+    let (data, tag) = seal(&wrap_key, iv, root, &v2_key_slot_aad(vault_id, key_id, slot_id, &salt_text))?;
+    Ok(json!({
+        "cryptoVersion": 2, "cipher": CIPHER, "vaultId": vault_id, "keyId": key_id, "slotId": slot_id, "slotKind": "recovery",
+        "kdf": { "profile": V2_RECOVERY_PROFILE, "salt": salt_text }, "iv": STANDARD.encode(iv), "tag": STANDARD.encode(tag), "data": STANDARD.encode(data)
+    })
+    .to_string())
+}
+
+pub fn unwrap_recovery_root(envelope: &str, key: &[u8], vault_id: &str, key_id: &str, slot_id: &str) -> Result<Secret> {
+    require(key.len() == KEY_BYTES)?;
+    let value = parse_json(envelope)?;
+    let slot = recovery_envelope(&value, vault_id, key_id, slot_id)?;
+    let wrap_key = derive_purpose_key(key, &slot.salt, V2_RECOVERY_INFO)?;
+    open(&wrap_key, &slot.iv, &slot.tag, &slot.data, &v2_key_slot_aad(vault_id, key_id, slot_id, slot.salt_text))
 }
 
 /// Opens one v2 entry. The expected context comes from the caller, not from the envelope.

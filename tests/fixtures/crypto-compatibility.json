@@ -123,5 +123,26 @@
     "entryPlaintext": "{\"id\":\"11111111-1111-4111-8111-111111111111\",\"serviceName\":\"  合成サービス🔐  \",\"loginId\":\" fixture-user \",\"password\":\"fixture-秘密é\",\"notes\":\"一行目\\n二行目\\u0000終端\",\"url\":\"https://fixture.example.test/login\",\"tags\":[\"合成\",\"é\",\"合成\"],\"group\":null,\"createdAt\":\"2025-01-01T00:00:00.000Z\",\"updatedAt\":\"2025-01-02T03:04:05.000Z\",\"passwordChangedAt\":null}",
     "entryData": "aA29ZrGUquezRoVrKzx0ruWgBq+krX4AAoziJv9MiRddDvDR/RZDA4hE3dVDvXhMphRh5bep84wiR1qi6fEL75UMNLjpi+z73d1yy3wiSSl9fAYpXwNxSWvj7p710Q4guUuTAkJXkqbKAQhu8py2Pq0/H2S+1ysgjP/5JQvum70Ibs57q1o14EkyC0pCwtmdIykMpkTz9uM7dseb8UCOiE3QkBocajH25o+D8RWQqvHDAdF7Q+PHGsQ5jU5iRqXh3ZQlr4g3BLhCtP2tjwgWFRmPKQU2zcoBc6NeR8DQCCUwsnex4XccGuBNsz9m2GSqqXk7ae6mqVjf1OnzzmDA4+e5DafK3KBAsiSt/vWmXhkgzHOjUCjgAMl3Q/J2UsS3TOWAU+7ER/EMXJ0gWSOhUD17jVNAV616raY3Kdof0HO4/SzPlPDPTXVmcxjgJdmFSGe1ObdR4gb7T2QcNxuhH/AJ+Ql9n7f4nzmoItEvgmxEf11FpgywzdPecsQc",
     "entryTag": "qWNeBGrCU7i7rd77LXjDZg=="
+  },
+  "recoverySlot": {
+    "recoveryKeyHex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "lines": [
+      "0C512-60Z4R-PK8PR",
+      "7D14J-M2QBS-JPSWK",
+      "EDX83-24FJT-ET92K",
+      "NESBK-G67SV-AXRZW"
+    ],
+    "vaultId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "keyId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "slotId": "6f0c2a51-9d3e-4b7a-8c15-2e4f60718293",
+    "profile": "hkdf-sha256-k32",
+    "salt": "AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90eX6DiI2Sl5w=",
+    "info": "CIPHER-VAULT/v2/recovery-wrap",
+    "wrapKeyHex": "ee18eaf5af04a04d7f363ce86ec6fc904a75f7fdb4aaaeb7b1897a9b2de0b84a",
+    "aadHex": "5b224349504845522d5641554c54222c322c226b65792d736c6f74222c2261616161616161612d616161612d346161612d386161612d616161616161616161616161222c2262626262626262622d626262622d346262622d386262622d626262626262626262626262222c227265636f76657279222c2236663063326135312d396433652d346237612d386331352d326534663630373138323933222c22686b64662d7368613235362d6b3332222c224151594c45425561487951704c6a4d3450554a48544646575732426c616d393065583644694932536c35773d225d",
+    "iv": "oKGio6Slpqeoqaqr",
+    "data": "jYy9P1PpgDkFqm1rmGl8yyrKkH5koeDqHJnJtwjItZA=",
+    "tag": "ClzrGoMeMudyPvm06GfpVQ==",
+    "rootKeyHex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
   }
 }

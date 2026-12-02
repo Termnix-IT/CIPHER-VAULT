@@ -63,8 +63,8 @@ pub fn encode_backup(entries: &[Value], passphrase: &str) -> Outcome<String> {
 }
 
 /// A password that must not open the slot: only an authentication failure counts.
-pub fn refuses(slot: &str, password: &str, context: &Context) -> Outcome<()> {
-    match crypto::unwrap_v2_root(slot, password.as_bytes(), &context.vault_id, &context.key_id, 1) {
+pub fn refuses(store: &V2Store, password: &str) -> Outcome<()> {
+    match store.unwrap_password(password.as_bytes()) {
         Err(CryptoError::Authentication) => Ok(()),
         _ => failed(),
     }
@@ -109,7 +109,7 @@ pub fn create(root: &Path, master: &str, active: Active<'_>) -> Outcome<(Context
     state_files::sync_directory(&directory)?;
     state_files::sync_directory(&vaults)?;
     let opened = V2Store::open_read_only(&database, &context.vault_id, &context.key_id).ok_or(Code::Failed)?;
-    let reopened = crypto::unwrap_v2_root(opened.password_slot(), master.as_bytes(), &context.vault_id, &context.key_id, 1).or_else(|_| failed())?;
+    let reopened = opened.unwrap_password(master.as_bytes()).or_else(|_| failed())?;
     super::same(&reopened.as_slice(), &key.as_slice())?;
     super::same(&opened.entries()?.len(), &0)?;
     drop(opened);

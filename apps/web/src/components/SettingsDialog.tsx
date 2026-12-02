@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type DesktopSettingsState, type GlobalShortcutState, type LanguageSetting, type LanguageState } from "@password-manager/shared/types";
+import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type DesktopSettingsState, type GlobalShortcutState, type LanguageSetting, type LanguageState, type RecoveryKeyState } from "@password-manager/shared/types";
 import { fetchVaultStatus, getDesktopSettings, getGlobalShortcut, setAutoLock, setDesktopSettings, setGlobalShortcut, setPasswordDrag } from "../lib/api";
 import { showModalDialog } from "../lib/modal";
 import { globalShortcutOf, type ShortcutProblem } from "../lib/shortcuts";
 import { errorText, LANGUAGE_NAMES, t, type LiveText } from "../lib/i18n";
 import { CloseIcon, WarningIcon } from "./Icons";
+import type { RecoveryKeyPurpose } from "./RecoveryKeyDialog";
 
 const OFF = "off";
 /** What is saved on its own, so a failure can name what took effect. */
@@ -20,6 +21,9 @@ type SettingsDialogProps = {
   onLanguageChange: (setting: LanguageSetting) => Promise<void>;
   /** The saved settings, for what the rest of the screen shows by them. */
   onDesktopSettings: (settings: DesktopSettingsState) => void;
+  recoveryKey: RecoveryKeyState | undefined;
+  /** Opens the dialog that enables, reissues or disables the recovery key. It is not part of what Save saves. */
+  onRecoveryKey: (purpose: RecoveryKeyPurpose) => void;
 };
 
 /**
@@ -27,7 +31,7 @@ type SettingsDialogProps = {
  * the call-up shortcut, which works while other apps are in use (apps/desktop/src/global_hotkey.rs), and
  * the tray and the start at sign-in (apps/desktop/src/tray.rs, autostart.rs).
  */
-export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, language, onLanguageChange, onDesktopSettings }: SettingsDialogProps) {
+export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, language, onLanguageChange, onDesktopSettings, recoveryKey, onRecoveryKey }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const current = autoLockMinutes === undefined ? "" : autoLockMinutes === null ? OFF : String(autoLockMinutes);
@@ -207,6 +211,20 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, langua
           {dragPassword && desktop !== null && <div className="settings-warning" role="alert">
             <WarningIcon />
             <p><strong>{t.settings.dragPasswordWarning}</strong>{t.common.sentenceGap}{t.settings.dragPasswordWarningNote}</p>
+          </div>}
+          {recoveryKey && <div className="settings-row settings-recovery-key" role="group" aria-labelledby="settings-recovery-label" aria-describedby="settings-recovery-note">
+            <span className="settings-row-text">
+              <span className="settings-row-label" id="settings-recovery-label">{t.recoveryKey.name}</span>
+              <span className="settings-row-note" id="settings-recovery-note">
+                <span className="settings-note-line">{recoveryKey.enabled ? t.recoveryKey.stateOn(recoveryKey.keyId ?? "") : t.recoveryKey.stateOff}</span>
+                <span className="settings-note-line">{recoveryKey.enabled ? t.recoveryKey.noteOn : t.recoveryKey.noteOff}</span>
+              </span>
+            </span>
+            <span className="settings-row-actions">
+              {(recoveryKey.enabled ? ["reissue", "disable"] as const : ["enable"] as const).map((purpose) =>
+                <button key={purpose} className={`btn btn--small${purpose === "disable" ? " btn--quiet-danger" : ""}`} type="button" disabled={saving}
+                  onClick={() => onRecoveryKey(purpose)}>{t.recoveryKey.actions[purpose]}</button>)}
+            </span>
           </div>}
         </section>
 

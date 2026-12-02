@@ -122,7 +122,18 @@ export type VaultStatus = VaultSessionState & {
   /** Only before setup: a vault of the legacy format is in the data folder, which this version cannot open. */
   legacyVaultFound?: boolean;
   maintenance?: VaultMaintenanceState;
+  /** Read while locked too, so the lock screen knows whether a recovery key can be used. */
+  recoveryKey?: RecoveryKeyState;
 };
+
+/** keyId is a short name for telling written-down keys apart. It is not secret. */
+export type RecoveryKeyState = { enabled: boolean; keyId?: string };
+/** A new recovery key, which takes effect only once it has been entered again. */
+export type PreparedRecoveryKey = { preparedId: string; keyId: string; lines: string[] };
+export type RecoveryKeyAuthorizationPayload = { masterPassword: string };
+export type PreparedRecoveryKeyPayload = { preparedId: string };
+export type RecoveryKeyConfirmPayload = { preparedId: string; recoveryKey: string };
+export type VaultRecoverPayload = { recoveryKey: string; newMasterPassword: string; confirmNewMasterPassword: string };
 
 export type VaultMaintenanceOperation = "rekey" | "reset" | "recover";
 export type VaultMaintenanceState = {
@@ -177,6 +188,14 @@ export type PasswordManagerDesktopApi = {
   setupVault: (payload: VaultSetupPayload, sessionId: string) => Promise<VaultStatus>;
   unlockVault: (payload: VaultUnlockPayload, sessionId: string) => Promise<VaultStatus>;
   lockVault: (sessionId: string) => Promise<VaultStatus>;
+  /** Sets a new master password with the recovery key. The vault stays locked. */
+  recoverVault: (payload: VaultRecoverPayload, sessionId: string) => Promise<VaultStatus>;
+  prepareRecoveryKey: (payload: RecoveryKeyAuthorizationPayload, sessionId: string) => Promise<PreparedRecoveryKey>;
+  confirmRecoveryKey: (payload: RecoveryKeyConfirmPayload, sessionId: string) => Promise<VaultStatus>;
+  cancelRecoveryKey: (payload: PreparedRecoveryKeyPayload, sessionId: string) => Promise<void>;
+  /** Asks where to save the prepared key as a text file. */
+  saveRecoveryKey: (payload: PreparedRecoveryKeyPayload, sessionId: string) => Promise<{ saved: boolean }>;
+  disableRecoveryKey: (payload: RecoveryKeyAuthorizationPayload, sessionId: string) => Promise<VaultStatus>;
   fetchEntries: (sessionId: string) => Promise<{ items: VaultEntrySummary[] }>;
   fetchEntry: (id: string, sessionId: string) => Promise<VaultEntry>;
   createEntry: (payload: VaultEntryUpsertPayload, sessionId: string) => Promise<VaultEntry>;

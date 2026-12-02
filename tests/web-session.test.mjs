@@ -118,3 +118,13 @@ test("a new auto-lock time reaches the screen without ending calls in progress",
   assert.equal(last.autoLockMinutes, null);
   assert.equal(last.idleTimeoutMs, null);
 });
+
+test("turning the recovery key on or off reaches the screen without ending calls in progress", async () => {
+  const client = new VaultClientSession(); client.observe({ ...state("same"), recoveryKey: { enabled: false } });
+  let last; client.subscribe((value) => { last = value; });
+  for (const recoveryKey of [{ enabled: true, keyId: "11111111" }, { enabled: true, keyId: "22222222" }, { enabled: false }]) {
+    const next = { ...state("same"), recoveryKey };
+    assert.equal(await client.run(async () => next, async () => next), next);
+    assert.deepEqual(last.recoveryKey, recoveryKey);
+  }
+});

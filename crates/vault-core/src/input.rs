@@ -10,6 +10,17 @@
 use crate::error::{ErrorKind, Field, Result, VaultError};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
+use zeroize::Zeroize;
+
+/// Clears decoded secret text once its owner no longer needs the JSON.
+pub fn wipe_texts(value: &mut Value) {
+    match value {
+        Value::String(text) => text.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(wipe_texts),
+        Value::Object(fields) => fields.values_mut().for_each(wipe_texts),
+        _ => {}
+    }
+}
 
 pub const MAX_ENTRIES: usize = 10000;
 const REQUEST_BYTES: usize = 1024 * 1024;
@@ -52,7 +63,7 @@ pub fn js_length(text: &str) -> usize {
 }
 
 /// parseRecord: an object whose keys are all among `fields`. `None` is a missing argument.
-fn record<'a>(value: Option<&'a Value>, fields: &[&str]) -> Result<&'a Map<String, Value>> {
+pub(crate) fn record<'a>(value: Option<&'a Value>, fields: &[&str]) -> Result<&'a Map<String, Value>> {
     let object = value.and_then(Value::as_object).ok_or_else(|| VaultError::bad_request(ErrorKind::InputNotObject))?;
     if object.keys().all(|key| fields.contains(&key.as_str())) { Ok(object) } else { Err(VaultError::bad_request(ErrorKind::UnsupportedInputFields)) }
 }
@@ -100,12 +111,20 @@ fn empty_to_null(value: String) -> Value {
 /// parseMasterPassword. An existing password is never trimmed or normalized.
 pub fn parse_master_password(value: Option<&Value>, setup: bool) -> Result<String> {
     let input = record(value, &["masterPassword"])?;
-    let password = text(input.get("masterPassword"), Field::MasterPassword, MASTER_PASSWORD_BYTES)?;
+    Ok(master_password_text(input.get("masterPassword"), setup)?.to_string())
+}
+
+pub(crate) fn master_password_text(value: Option<&Value>, setup: bool) -> Result<&str> {
+    let password = text(value, Field::MasterPassword, MASTER_PASSWORD_BYTES)?;
     if setup && js_length(password) < MIN_MASTER_PASSWORD_LENGTH {
         return Err(VaultError::bad_request(ErrorKind::MasterPasswordTooShort));
     }
-    json_size(&json!({ "masterPassword": password }), REQUEST_BYTES)?;
-    Ok(password.to_string())
+    // Count the same JSON bytes without leaving a second copy of the password in a Value.
+    let encoded = zeroize::Zeroizing::new(serde_json::to_vec(password).map_err(|_| VaultError::bad_request(ErrorKind::ItemInvalid))?);
+    if encoded.len() + br#"{"masterPassword":}"#.len() > REQUEST_BYTES {
+        return Err(VaultError::too_large(ErrorKind::RequestTooLarge));
+    }
+    Ok(password)
 }
 
 /// parseBackupPayload: the passphrase, and for a restore the file content as the screen read it.

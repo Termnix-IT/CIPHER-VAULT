@@ -122,32 +122,31 @@ pub fn translate(stop: Stop) -> VaultError {
     }
 }
 
-/// A v2 vault and its key. The slot revision is always 1.
+/// A v2 vault, its key and the password slot revision at the start of the switch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
     pub vault_id: String,
     pub key_id: String,
+    pub slot_revision: u32,
 }
 
 impl Context {
     /// Two new random ids, which the app requires to differ.
     pub fn fresh() -> Outcome<Self> {
-        let context = Self { vault_id: uuid::Uuid::new_v4().to_string(), key_id: uuid::Uuid::new_v4().to_string() };
+        let context = Self { vault_id: uuid::Uuid::new_v4().to_string(), key_id: uuid::Uuid::new_v4().to_string(), slot_revision: 1 };
         if context.vault_id == context.key_id { failed() } else { Ok(context) }
     }
 
     pub fn json(&self) -> Value {
-        json!({ "vaultId": self.vault_id, "keyId": self.key_id, "slotRevision": 1 })
+        json!({ "vaultId": self.vault_id, "keyId": self.key_id, "slotRevision": self.slot_revision })
     }
 
-    /// parsePasswordSlotContext, for slot revision 1.
+    /// parsePasswordSlotContext. The transition separately checks that the target is new.
     pub fn parse(value: &Value) -> Outcome<Self> {
         let object = value.as_object().filter(|object| object.len() == 3).ok_or(Code::Failed)?;
         let text = |field: &str| object.get(field).and_then(Value::as_str).filter(|id| is_vault_uuid(id)).map(str::to_string).ok_or(Code::Failed);
-        if object.get("slotRevision") != Some(&json!(1)) {
-            return failed();
-        }
-        Ok(Self { vault_id: text("vaultId")?, key_id: text("keyId")? })
+        let slot_revision = object.get("slotRevision").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()).filter(|revision| *revision > 0).ok_or(Code::Failed)?;
+        Ok(Self { vault_id: text("vaultId")?, key_id: text("keyId")?, slot_revision })
     }
 }
 
@@ -259,17 +258,18 @@ pub fn recovery_hint(root: &Path) -> Outcome<Hint> {
 /// A v2 vault of the data directory, opened for reading only.
 pub fn open_store(root: &Path, context: &Context) -> Outcome<V2Store> {
     let path = files::safe_path(root, &["vaults", &context.vault_id, "vault.sqlite"], false, false)?;
-    V2Store::open_read_only(&path, &context.vault_id, &context.key_id).ok_or(Code::Failed.into())
+    let store = V2Store::open_read_only(&path, &context.vault_id, &context.key_id).ok_or(Code::Failed)?;
+    same(&store.password_slot()?.revision, &context.slot_revision)?;
+    Ok(store)
 }
 
 /// inspectVaultSelection, which also opens a selected v2 vault to check it.
 pub fn selected(root: &Path) -> Outcome<Option<Context>> {
     match selection::inspect(root)? {
         selection::Selection::Empty { .. } => Ok(None),
-        selection::Selection::V2 { vault_id, key_id, .. } => {
-            let context = Context { vault_id, key_id };
-            open_store(root, &context)?;
-            Ok(Some(context))
+        selection::Selection::V2 { database, vault_id, key_id } => {
+            let store = V2Store::open_read_only(&database, &vault_id, &key_id).ok_or(Code::Failed)?;
+            Ok(Some(Context { vault_id, key_id, slot_revision: store.password_slot()?.revision }))
         }
     }
 }

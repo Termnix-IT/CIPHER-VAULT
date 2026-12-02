@@ -1,6 +1,8 @@
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
-import { LockIcon } from "../components/Icons";
+import type { RecoveryKeyState } from "@password-manager/shared/types";
+import { CheckIcon, LockIcon } from "../components/Icons";
+import { RecoveryForm } from "../components/RecoveryForm";
 import { t } from "../lib/i18n";
 
 type LockScreenProps = {
@@ -8,6 +10,8 @@ type LockScreenProps = {
   isConfigured: boolean;
   /** A vault of the legacy format is in the data folder, which this version cannot open. */
   legacyVaultFound?: boolean;
+  /** Whether a recovery key can open this vault; without it the way back is not offered. */
+  recoveryKey?: RecoveryKeyState;
   isSubmitting: boolean;
   errorMessage: string;
   notice?: string;
@@ -18,6 +22,7 @@ export function LockScreen({
   onDirtyChange,
   isConfigured,
   legacyVaultFound = false,
+  recoveryKey,
   isSubmitting,
   errorMessage,
   notice = "",
@@ -26,7 +31,10 @@ export function LockScreen({
   const [masterPassword, setMasterPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [mismatch, setMismatch] = useState(false);
-  useEffect(() => { onDirtyChange(Boolean(masterPassword || confirmPassword)); }, [masterPassword, confirmPassword, onDirtyChange]);
+  const [recovering, setRecovering] = useState(false);
+  // Shown until the next attempt to unlock.
+  const [recovered, setRecovered] = useState(false);
+  useEffect(() => { if (!recovering) onDirtyChange(Boolean(masterPassword || confirmPassword)); }, [recovering, masterPassword, confirmPassword, onDirtyChange]);
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -35,14 +43,18 @@ export function LockScreen({
       setMismatch(true);
       return;
     }
+    setRecovered(false);
     await onSubmit(masterPassword);
   }
 
-  const message = mismatch ? t.common.mismatch : errorMessage;
+  function leaveRecovery(done: boolean) { setRecovering(false); setRecovered(done); }
+
+  const message = mismatch ? t.common.mismatch : recovered ? "" : errorMessage;
+  const recovery = recovering && isConfigured ? recoveryKey : undefined;
 
   return (
     <div className="lock-shell">
-      <section className="lock-panel">
+      <section className={`lock-panel${recovery?.enabled ? " lock-panel--recovery" : ""}`}>
         <div className="lock-mark"><LockIcon /></div>
         <h1 className="lock-title">CIPHER VAULT</h1>
 
@@ -51,7 +63,9 @@ export function LockScreen({
           <p>{t.lock.legacySteps}</p>
         </div> : null}
 
-        <form className="cipher-form" onSubmit={handleSubmit}>
+        {recovery ? <RecoveryForm recoveryKey={recovery} onDirtyChange={onDirtyChange} onBack={() => leaveRecovery(false)} onRecovered={() => leaveRecovery(true)} />
+        : <form className="cipher-form" onSubmit={handleSubmit}>
+          {recovered ? <p className="lock-recovered" role="status"><CheckIcon /><span>{t.recoveryKey.recovered}</span></p> : null}
           <input
             className="field-input"
             name="master"
@@ -79,12 +93,14 @@ export function LockScreen({
           ) : null}
 
           {message ? <p className="lock-message lock-message--error" role="alert">{message}</p>
-            : notice ? <p className="lock-message lock-message--notice" role="status">{notice}</p> : null}
+            : notice && !recovered ? <p className="lock-message lock-message--notice" role="status">{notice}</p> : null}
 
           <button className="btn btn--primary btn--large btn--block" type="submit" disabled={isSubmitting}>
             {isSubmitting ? (isConfigured ? t.lock.opening : t.lock.creating) : isConfigured ? t.lock.open : t.lock.create}
           </button>
-        </form>
+          {isConfigured && recoveryKey ? <button className="lock-forgot" type="button" disabled={isSubmitting}
+            onClick={() => { setMasterPassword(""); setRecovered(false); setRecovering(true); }}>{t.lock.forgot}</button> : null}
+        </form>}
 
         {!isConfigured ? <p className="lock-hint">{t.lock.hint}</p> : null}
       </section>

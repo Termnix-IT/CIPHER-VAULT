@@ -3,6 +3,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use cipher_vault_core::crypto::*;
+use cipher_vault_core::error::ErrorKind;
+use cipher_vault_core::recovery_key;
 use serde_json::{Value, json};
 
 const FIXTURE: &str = include_str!("../../../tests/fixtures/crypto-compatibility.json");
@@ -25,6 +27,71 @@ fn flip_first_byte(value: &Value) -> String {
     let mut bytes = b64(value);
     bytes[0] ^= 1;
     STANDARD.encode(bytes)
+}
+
+#[test]
+fn recovery_slot_matches_the_independent_vector_and_binds_its_context() {
+    let fixture = fixture();
+    let recovery = &fixture["recoverySlot"];
+    let (vault, key_id, slot_id) = (s(&recovery["vaultId"]), s(&recovery["keyId"]), s(&recovery["slotId"]));
+    let (salt, iv) = (b64(&recovery["salt"]), b64(&recovery["iv"]));
+    let key = hex::decode(s(&recovery["recoveryKeyHex"])).unwrap();
+    let root = hex::decode(s(&recovery["rootKeyHex"])).unwrap();
+    assert_eq!(s(&recovery["info"]), V2_RECOVERY_INFO);
+    assert!(hex::decode(s(&recovery["wrapKeyHex"])).unwrap() == *derive_purpose_key(&key, &salt, V2_RECOVERY_INFO).unwrap());
+    assert_eq!(hex::encode(v2_key_slot_aad(vault, key_id, slot_id, s(&recovery["salt"]))), s(&recovery["aadHex"]));
+    let expected = json!({
+        "cryptoVersion": 2, "cipher": "aes-256-gcm", "vaultId": vault, "keyId": key_id, "slotId": slot_id, "slotKind": "recovery",
+        "kdf": { "profile": recovery["profile"], "salt": recovery["salt"] }, "iv": recovery["iv"], "tag": recovery["tag"], "data": recovery["data"]
+    });
+    let envelope = wrap_recovery_root(&root, &key, vault, key_id, slot_id, &salt, &iv).unwrap();
+    assert_eq!(envelope, expected.to_string());
+    assert!(*unwrap_recovery_root(&envelope, &key, vault, key_id, slot_id).unwrap() == root);
+    let other = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    for (vault, key_id, slot_id) in [(other, key_id, slot_id), (vault, other, slot_id), (vault, key_id, other)] {
+        assert_eq!(unwrap_recovery_root(&envelope, &key, vault, key_id, slot_id).err(), Some(CryptoError::ContextMismatch));
+    }
+    assert_eq!(unwrap_recovery_root(&envelope, &[0; 32], vault, key_id, slot_id).err(), Some(CryptoError::Authentication));
+    for field in ["iv", "tag", "data", "salt"] {
+        let mut tampered = expected.clone();
+        let target = if field == "salt" { &mut tampered["kdf"][field] } else { &mut tampered[field] };
+        *target = json!(flip_first_byte(target));
+        assert_eq!(unwrap_recovery_root(&tampered.to_string(), &key, vault, key_id, slot_id).err(), Some(CryptoError::Authentication));
+    }
+    for (field, value) in [("slotKind", "password"), ("cipher", "other"), ("tag", "invalid"), ("extra", ""), ("data", "jYy9P1PpgDkFqm1rmGl8yyrKkH5koeDqHJnJtwjItZB=")] {
+        let mut tampered = expected.clone();
+        tampered[field] = json!(value);
+        assert_eq!(unwrap_recovery_root(&tampered.to_string(), &key, vault, key_id, slot_id).err(), Some(CryptoError::Format));
+    }
+    let password = wrap_v2_root(&root, b"synthetic", vault, key_id, 1, &[0; 16], &iv).unwrap();
+    assert_eq!(unwrap_recovery_root(&password, &key, vault, key_id, slot_id).err(), Some(CryptoError::Format));
+    assert_eq!(unwrap_v2_root(&envelope, &key, vault, key_id, 1).err(), Some(CryptoError::Format));
+}
+
+#[test]
+fn recovery_lines_match_the_vector_and_find_the_first_bad_checksum() {
+    let fixture = fixture();
+    let recovery = &fixture["recoverySlot"];
+    let key: [u8; 32] = hex::decode(s(&recovery["recoveryKeyHex"])).unwrap().try_into().unwrap();
+    let lines = recovery_key::format_lines(&key);
+    assert!(json!(&*lines) == recovery["lines"]);
+    let text = lines.join("\n");
+    let labeled = lines.iter().enumerate().map(|(i, line)| format!(" \t{} {} {line}", i + 1, if i % 2 == 0 { ':' } else { '.' })).collect::<Vec<_>>().join("\r\n");
+    for valid in [text.clone(), text.to_ascii_lowercase(), text.replace('0', "o").replace('1', "l"), text.replace('1', "I"), labeled, text.replace(['-', '\n'], "")] {
+        assert!(*recovery_key::parse(&valid).unwrap() == key);
+    }
+    for invalid in [lines[..3].join("\n"), text.replacen('0', "Ｑ", 1), text.replacen('0', "U", 1), format!("0: {text}"), format!("{text}{}", " ".repeat(1024))] {
+        assert_eq!(recovery_key::parse(&invalid).err().unwrap().kind, ErrorKind::RecoveryKeyFormatInvalid);
+    }
+    for i in 0..lines.len() {
+        let mut changed = (*lines).clone();
+        let last = changed[i].pop().unwrap();
+        changed[i].push(if last == '0' { '1' } else { '0' });
+        assert_eq!(recovery_key::parse(&changed.join("\n")).err().unwrap().kind, ErrorKind::RecoveryKeyLineInvalid { line: i + 1 });
+    }
+    let mut swapped = (*lines).clone();
+    swapped.swap(1, 2);
+    assert_eq!(recovery_key::parse(&swapped.join("\n")).err().unwrap().kind, ErrorKind::RecoveryKeyLineInvalid { line: 2 });
 }
 
 #[test]
