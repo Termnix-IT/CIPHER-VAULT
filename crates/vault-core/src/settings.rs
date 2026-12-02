@@ -1,6 +1,6 @@
 //! The auto-lock preference lives beside the vault so it can be applied before unlock.
 
-use crate::error::{Result, VaultError};
+use crate::error::{ErrorKind, Result, VaultError};
 use crate::files;
 use crate::maintenance::state_files;
 use crate::session::DEFAULT_IDLE_TIMEOUT;
@@ -19,7 +19,7 @@ pub(crate) fn parse(payload: Option<&Value>) -> Result<Option<u64>> {
             value => value.as_u64().filter(|minutes| matches!(minutes, 1 | 5 | 10 | 15 | 30 | 60 | 120)).map(Some),
         }
     });
-    minutes.ok_or_else(|| VaultError::bad_request("自動ロックの時間が正しくありません"))
+    minutes.ok_or_else(|| VaultError::bad_request(ErrorKind::AutoLockDurationInvalid))
 }
 
 pub(crate) fn timeout(minutes: Option<u64>) -> Option<Duration> {
@@ -39,7 +39,7 @@ pub(crate) fn read(root: &Path) -> Option<Duration> {
 
 pub(crate) fn write(root: &Path, minutes: Option<u64>, exclusive: bool) -> Result<()> {
     state_files::write_state(root, NAME, &json!({ "autoLockMinutes": minutes }), &|| Ok(()), exclusive)
-        .map_err(|_| VaultError::new(500, "設定を保存できませんでした"))
+        .map_err(|_| VaultError::new(500, ErrorKind::SettingsSaveFailed))
 }
 
 /// A first vault gets a longer deadline even when its preference cannot be saved.

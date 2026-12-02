@@ -7,6 +7,7 @@
 //! commands for the screen are registered by the plugin but granted to no window, so the screen
 //! reaches the updater only through the commands here.
 
+use crate::errors::DesktopError;
 use crate::SharedDesktop;
 use cipher_vault_core::LockReason;
 use serde_json::{Value, json};
@@ -17,8 +18,6 @@ use tauri::{AppHandle, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub const RELEASE_PAGE: &str = "https://github.com/Termnix-IT/CIPHER-VAULT/releases/latest";
-const FAILED: &str = "更新処理に失敗しました。通信環境と公開済みの更新ファイルを確認して、再試行してください。";
-const INVALID_REQUEST: &str = "Invalid update request";
 /// The screen shows at most this many UTF-16 units of the notes, as the Electron app does.
 const NOTES_LIMIT: usize = 20000;
 
@@ -28,7 +27,7 @@ struct State {
     latest_version: Option<String>,
     release_notes: Option<String>,
     progress: Option<f64>,
-    message: Option<&'static str>,
+    error: Option<DesktopError>,
 }
 
 pub struct Updates {
@@ -85,7 +84,7 @@ impl Updates {
             ("latestVersion", state.latest_version.map(Value::from)),
             ("releaseNotes", state.release_notes.map(Value::from)),
             ("progress", state.progress.map(Value::from)),
-            ("message", state.message.map(Value::from)),
+            ("errorCode", state.error.map(|error| Value::from(error.code()))),
         ];
         for (name, field) in fields {
             if let Some(field) = field {
@@ -95,14 +94,14 @@ impl Updates {
         value
     }
 
-    /// Every change clears the message unless it sets one, as ManualUpdater.set does.
+    /// Every change clears the error unless it sets one, as ManualUpdater.set does.
     fn set(&self, change: impl FnOnce(&mut State)) {
         let mut state = locked(&self.state);
-        state.message = None;
+        state.error = None;
         change(&mut state);
     }
 
-    /// The screen gets only the fixed message. The e2e build also reports the cause.
+    /// The screen gets only the fixed error code. The e2e build also reports the cause.
     fn fail(&self, cause: &str) {
         #[cfg(feature = "e2e")]
         crate::trace(&format!("update-failed {cause}"));
@@ -110,7 +109,7 @@ impl Updates {
         let _ = cause;
         self.set(|state| {
             state.status = "error";
-            state.message = Some(FAILED);
+            state.error = Some(DesktopError::UpdateFailed);
         });
     }
 
@@ -194,9 +193,9 @@ impl Updates {
 
     /// Some(false) when unsaved edits remain; None when the step does not apply. The screen asks about
     /// unsaved edits in its own dialog first, so `true` here means the answer was to keep them.
-    pub async fn install(&self, desktop: &SharedDesktop, has_unsaved_changes: Option<Value>) -> Result<Option<bool>, String> {
+    pub async fn install(&self, desktop: &SharedDesktop, has_unsaved_changes: Option<Value>) -> Result<Option<bool>, DesktopError> {
         let Some(Value::Bool(has_unsaved_changes)) = has_unsaved_changes else {
-            return Err(INVALID_REQUEST.to_string());
+            return Err(DesktopError::InvalidUpdateRequest);
         };
         let Some(_busy) = self.begin(&["downloaded"]) else {
             return Ok(None);
@@ -230,18 +229,18 @@ impl Updates {
 
 /// shell.openExternal in Electron: the default browser opens the fixed releases page.
 #[cfg(not(feature = "e2e"))]
-pub fn open_release_page() -> Result<(), String> {
+pub fn open_release_page() -> Result<(), DesktopError> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, w};
     let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(RELEASE_PAGE), None, None, SW_SHOWNORMAL) };
     // ShellExecuteW reports success with a value above 32.
-    if result.0 as isize > 32 { Ok(()) } else { Err("ダウンロードページを開けませんでした".to_string()) }
+    if result.0 as isize > 32 { Ok(()) } else { Err(DesktopError::ReleasePageOpenFailed) }
 }
 
 /// The automated checks never open a browser.
 #[cfg(feature = "e2e")]
-pub fn open_release_page() -> Result<(), String> {
+pub fn open_release_page() -> Result<(), DesktopError> {
     crate::trace(&format!("release-page {RELEASE_PAGE}"));
     Ok(())
 }
@@ -266,9 +265,9 @@ mod tests {
         assert_eq!(updates.state(), json!({ "status": "unsupported", "currentVersion": "1.2.3" }));
         let updates = Updates::new("1.2.3".to_string(), true);
         updates.fail("synthetic");
-        assert_eq!(updates.state(), json!({ "status": "error", "currentVersion": "1.2.3", "message": FAILED }));
+        assert_eq!(updates.state(), json!({ "status": "error", "currentVersion": "1.2.3", "errorCode": "updateFailed" }));
         updates.set(|state| state.status = "checking");
-        assert_eq!(updates.state(), json!({ "status": "checking", "currentVersion": "1.2.3" }), "a change clears the message");
+        assert_eq!(updates.state(), json!({ "status": "checking", "currentVersion": "1.2.3" }), "a change clears the error");
     }
 
     #[test]

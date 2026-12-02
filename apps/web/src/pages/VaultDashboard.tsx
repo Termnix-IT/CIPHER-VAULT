@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
-import { UNGROUPED_GROUP_NAME as UNGROUPED } from "@password-manager/shared";
 import type { EntryIcon, VaultEntry, VaultEntrySummary, VaultEntryType, VaultEntryUpsertPayload } from "@password-manager/shared/types";
 import { EntryContextMenu } from "../components/EntryContextMenu";
 import { EntryEditor } from "../components/EntryEditor";
@@ -10,9 +9,10 @@ import { FeedbackToast } from "../components/FeedbackToast";
 import { askConfirm, askDiscard } from "../lib/confirm";
 import { SIDEBAR_DEFAULT_WIDTH, clampSidebarWidth, readFavoritesOnly, readListSort, readSidebarWidth, saveFavoritesOnly, saveListSort, saveSidebarWidth } from "../lib/layout-prefs";
 import { ChevronIcon, CloseIcon, EntriesIcon, FolderPlusIcon, PlusIcon, SearchIcon, StarIcon } from "../components/Icons";
+import { formatDate, t, type LiveText } from "../lib/i18n";
 import { type SortOrder, entrySubtitle, entryType, entryTypeLabel, matchesSearch, normalizeSearch, sortFor } from "../lib/entry-list";
 
-export type CopyNotice = { id: number; text: string; clearsInMs: number | null };
+export type CopyNotice = { id: number; text: LiveText; clearsInMs: number | null };
 
 type VaultDashboardProps = {
   hasUnsavedChanges: boolean;
@@ -49,11 +49,16 @@ type VaultDashboardProps = {
   onCopyToClipboard: (value: string, label: string, entryId?: string) => Promise<void>;
   onSetEntryFavorite: (id: string, favorite: boolean) => void;
   onOpenUrl: (id: string) => void;
+  /** Present while the settings allow dragging a password. */
+  onDragPassword?: (id: string) => Promise<void>;
   /** Grows each time Ctrl+F asks for the search box. */
   searchFocusRequest: number;
 };
 
-const TYPE_FILTERS: { type: VaultEntryType; label: string }[] = [{ type: "login", label: "ログイン" }, { type: "apiKey", label: "APIキー" }, { type: "creditCard", label: "カード" }, { type: "financial", label: "銀行/証券" }];
+const TYPE_FILTERS: VaultEntryType[] = ["login", "apiKey", "creditCard", "financial"];
+/** Items without a group are kept apart by this key, which no group can have; the heading is only its label. */
+const UNGROUPED = "";
+const groupLabel = (key: string) => key === UNGROUPED ? t.common.ungrouped : key;
 
 export function VaultDashboard(props: VaultDashboardProps) {
   const { entries, selectedEntry, isFormOpen, isGroupedView, isSidebarCollapsed: collapsed, entryIcons } = props;
@@ -81,9 +86,9 @@ export function VaultDashboard(props: VaultDashboardProps) {
   const detailRef = useRef<HTMLElement>(null);
   const previousSelection = useRef<string | null>(null);
   const search = normalizeSearch(searchTerm);
-  const presentTypes = useMemo(() => TYPE_FILTERS.filter(({ type }) => entries.some((entry) => entryType(entry) === type)), [entries]);
+  const presentTypes = useMemo(() => TYPE_FILTERS.filter((type) => entries.some((entry) => entryType(entry) === type)), [entries]);
   // A filter for a type that no longer exists falls back to all items instead of showing an empty list.
-  const activeType = presentTypes.length > 1 && presentTypes.some(({ type }) => type === typeFilter) ? typeFilter : "all";
+  const activeType = presentTypes.length > 1 && presentTypes.includes(typeFilter as VaultEntryType) ? typeFilter : "all";
   const favoriteCount = useMemo(() => entries.filter((entry) => entry.favorite).length, [entries]);
   const filtered = useMemo(() => entries.filter((entry) => (activeType === "all" || entryType(entry) === activeType)
     && (!favoritesOnly || entry.favorite) && matchesSearch(entry, search)).sort(sortFor(sortOrder)), [entries, search, activeType, sortOrder, favoritesOnly]);
@@ -95,7 +100,7 @@ export function VaultDashboard(props: VaultDashboardProps) {
     }
     return [...result.entries()].sort(([a], [b]) => a === b ? 0 : a === UNGROUPED ? 1 : b === UNGROUPED ? -1 : a.localeCompare(b, "ja"));
   }, [filtered]);
-  const groupNames = useMemo(() => [...new Set(entries.map((entry) => entry.group ?? "").filter((group) => group && group !== UNGROUPED))]
+  const groupNames = useMemo(() => [...new Set(entries.map((entry) => entry.group ?? "").filter((group) => group !== UNGROUPED))]
     .sort((a, b) => a.localeCompare(b, "ja")), [entries]);
   const menuEntry = entryMenu && entries.find((entry) => entry.id === entryMenu.id);
   const busy = props.isCreating || props.isUpdating || props.isDeleting || props.isLoadingDetail || props.isGeneratingPassword;
@@ -197,7 +202,7 @@ export function VaultDashboard(props: VaultDashboardProps) {
   // The questions are the app's dialogs (lib/confirm.ts), so the answers arrive later; locking
   // answers them with "no", and the dialog keeps the rest of the screen still while it is open.
   async function canDiscard() {
-    return !props.hasUnsavedChanges || askDiscard("破棄する");
+    return !props.hasUnsavedChanges || askDiscard("plain");
   }
   async function openCreate() {
     if (busy || isFormOpen || !await canDiscard()) return;
@@ -222,7 +227,7 @@ export function VaultDashboard(props: VaultDashboardProps) {
     return true;
   }
   async function deleteTarget(target: Pick<VaultEntrySummary, "id" | "serviceName">) {
-    if (busy || !await askConfirm({ title: "項目を削除しますか？", message: `「${target.serviceName}」を削除します。元に戻せません。`, confirmLabel: "削除" })) return;
+    if (busy || !await askConfirm({ title: t.detail.deleteTitle, message: t.detail.deleteMessage(target.serviceName), confirmLabel: t.common.delete })) return;
     // Deleting the item being edited already answers what happens to its edits.
     if (!(props.isEditingEntry && selectedEntry?.id === target.id) && !await confirmDiscard()) return;
     void props.onDeleteEntry(target.id).catch(() => {});
@@ -314,11 +319,11 @@ export function VaultDashboard(props: VaultDashboardProps) {
         <span className="entry-name">{entry.serviceName}</span>
         <span className="entry-login">{entrySubtitle(entry)}</span>
       </span>}
-      {!collapsed && entry.favorite && <span className="entry-favorite" role="img" aria-label="お気に入り"><StarIcon filled /></span>}
+      {!collapsed && entry.favorite && <span className="entry-favorite" role="img" aria-label={t.common.favorite}><StarIcon filled /></span>}
     </button>;
   }
   function favoriteButton(id: string, favorite: boolean) {
-    const label = favorite ? "お気に入りから外す" : "お気に入りに追加";
+    const label = favorite ? t.common.removeFavorite : t.common.addFavorite;
     return <button className={`icon-btn favorites-toggle ${favorite ? "favorites-toggle--on" : ""}`} type="button" aria-pressed={favorite}
       aria-label={label} data-tooltip={label} onClick={() => props.onSetEntryFavorite(id, !favorite)}><StarIcon filled={favorite} /></button>;
   }
@@ -330,106 +335,107 @@ export function VaultDashboard(props: VaultDashboardProps) {
 
   const pickerEntry = iconPicker && entries.find((entry) => entry.id === iconPicker.id);
   const selectedSummary = selectedEntry && entries.find((entry) => entry.id === selectedEntry.id);
-  const favoritesLabel = favoritesOnly ? "すべての項目を表示" : "お気に入りだけを表示";
-  const searchLabel = search ? `検索（「${searchTerm.trim()}」で絞り込み中）` : "検索";
+  const favoritesLabel = favoritesOnly ? t.common.showAll : t.common.showFavorites;
+  const searchLabel = search ? t.list.searchActive(searchTerm.trim()) : t.common.search;
 
   return <div className={`cipher-dashboard ${collapsed ? "cipher-dashboard--collapsed" : ""} ${resizing ? "cipher-dashboard--resizing" : ""}`} ref={dashboardRef}
     style={{ ["--sidebar-width" as string]: `${shownSidebarWidth}px` }} aria-busy={busy || props.isLoading}>
-    <aside className="vault-sidebar" aria-label="項目の一覧">
+    <aside className="vault-sidebar" aria-label={t.list.label}>
       {collapsed ? <div className="sidebar-controls sidebar-rail">
         <button className={`icon-btn ${search ? "sidebar-rail-search--active" : ""}`} type="button"
           aria-label={searchLabel} data-tooltip={searchLabel} data-tooltip-side="right"
           onClick={() => { focusSearch.current = true; props.onSidebarCollapsedChange(false); }}><SearchIcon /></button>
-        <button className="icon-btn" type="button" aria-label="新しい項目" data-tooltip="新しい項目" data-tooltip-side="right" disabled={busy || isFormOpen} onClick={openCreate}><PlusIcon /></button>
+        <button className="icon-btn" type="button" aria-label={t.common.newItem} data-tooltip={t.common.newItem} data-tooltip-side="right" disabled={busy || isFormOpen} onClick={openCreate}><PlusIcon /></button>
         <button className={`icon-btn favorites-toggle ${favoritesOnly ? "favorites-toggle--on" : ""}`} type="button" aria-pressed={favoritesOnly}
           aria-label={favoritesLabel} data-tooltip={favoritesLabel} data-tooltip-side="right" onClick={() => changeFavoritesOnly(!favoritesOnly)}><StarIcon filled={favoritesOnly} /></button>
       </div> : <div className="sidebar-controls">
         <div className="sidebar-head">
           <div className="search-box">
             <SearchIcon />
-            <input className="search-input" type="search" aria-label="検索" placeholder="検索" ref={searchRef}
+            <input className="search-input" type="search" aria-label={t.common.search} placeholder={t.common.search} ref={searchRef}
               value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} />
             {search && <span className="search-count" role="status">{filtered.length} / {entries.length}</span>}
-            {searchTerm && <button className="icon-btn" type="button" aria-label="検索をクリア" onClick={() => setSearchTerm("")}><CloseIcon /></button>}
+            {searchTerm && <button className="icon-btn" type="button" aria-label={t.common.clearSearch} onClick={() => setSearchTerm("")}><CloseIcon /></button>}
           </div>
-          <button className="btn sidebar-add" type="button" aria-label="新しい項目" data-tooltip="新しい項目" disabled={busy || isFormOpen} onClick={openCreate}><PlusIcon /></button>
-          <button className="btn sidebar-group-add" type="button" aria-label="新しいグループ" data-tooltip="新しいグループ" disabled={busy || entries.length === 0} onClick={() => openGroupDialog([])}><FolderPlusIcon /></button>
+          <button className="btn sidebar-add" type="button" aria-label={t.common.newItem} data-tooltip={t.common.newItem} disabled={busy || isFormOpen} onClick={openCreate}><PlusIcon /></button>
+          <button className="btn sidebar-group-add" type="button" aria-label={t.list.newGroup} data-tooltip={t.list.newGroup} disabled={busy || entries.length === 0} onClick={() => openGroupDialog([])}><FolderPlusIcon /></button>
         </div>
         {/* No chip pressed shows every kind; pressing the chosen one again goes back to all of them. */}
-        {presentTypes.length > 1 && <div className="list-filter" role="group" aria-label="種類で絞り込み">
-          {presentTypes.map(({ type, label }) => <button key={type} type="button" aria-pressed={activeType === type}
-            data-tooltip={activeType === type ? "絞り込みを解除" : undefined} onClick={() => setTypeFilter(activeType === type ? "all" : type)}>{label}</button>)}
+        {presentTypes.length > 1 && <div className="list-filter" role="group" aria-label={t.list.byType}>
+          {presentTypes.map((type) => <button key={type} type="button" aria-pressed={activeType === type}
+            data-tooltip={activeType === type ? t.list.clearFilter : undefined} onClick={() => setTypeFilter(activeType === type ? "all" : type)}>{t.types.chip[type]}</button>)}
         </div>}
         {entries.length > 0 && <div className="list-meta">
           <span className="list-meta-start">
             <button ref={favoritesToggleRef} className={`icon-btn favorites-toggle ${favoritesOnly ? "favorites-toggle--on" : ""}`} type="button" aria-pressed={favoritesOnly}
               aria-label={favoritesLabel} data-tooltip={favoritesLabel} onClick={() => changeFavoritesOnly(!favoritesOnly)}><StarIcon filled={favoritesOnly} /></button>
-            <span>{favoritesOnly ? `お気に入り ${filtered.length}件` : `${filtered.length}件`}</span>
+            <span>{favoritesOnly ? t.list.favoriteCount(filtered.length) : t.list.count(filtered.length)}</span>
           </span>
-          <select className="list-sort" aria-label="並び順" value={sortOrder} onChange={(event) => changeSortOrder(event.target.value as SortOrder)}>
-            <option value="name">名前順</option>
-            <option value="updated">更新順</option>
-            <option value="used">最近使用順</option>
+          <select className="list-sort" aria-label={t.list.sort} value={sortOrder} onChange={(event) => changeSortOrder(event.target.value as SortOrder)}>
+            <option value="name">{t.list.sortName}</option>
+            <option value="updated">{t.list.sortUpdated}</option>
+            <option value="used">{t.list.sortUsed}</option>
           </select>
         </div>}
       </div>}
       <div className="entry-list">
         <div className="entry-list-content" ref={listRef} data-sort={sortOrder}>
           <div className="entry-highlight" ref={highlightRef} aria-hidden="true" hidden />
-          {props.isLoading && <p className="empty-state-text" role="status">読み込み中…</p>}
+          {props.isLoading && <p className="empty-state-text" role="status">{t.common.loading}</p>}
           {!props.isLoading && !collapsed && search && filtered.length === 0 && <div className="list-empty" role="status">
-            <p>一致する項目はありません</p>
-            <button className="btn btn--small" type="button" onClick={() => { setSearchTerm(""); searchRef.current?.focus(); }}>検索をクリア</button>
+            <p>{t.list.noMatch}</p>
+            <button className="btn btn--small" type="button" onClick={() => { setSearchTerm(""); searchRef.current?.focus(); }}>{t.common.clearSearch}</button>
           </div>}
           {!props.isLoading && !search && !collapsed && favoritesOnly && filtered.length === 0 && entries.length > 0 && <div className="list-empty" role="status">
-            <p>{favoriteCount ? "この種類のお気に入りはありません" : "お気に入りはまだありません。項目の詳細の☆で追加できます"}</p>
-            <button className="btn btn--small" type="button" onClick={() => { changeFavoritesOnly(false); favoritesToggleRef.current?.focus(); }}>すべての項目を表示</button>
+            <p>{favoriteCount ? t.list.noFavoriteOfType : t.list.noFavorite}</p>
+            <button className="btn btn--small" type="button" onClick={() => { changeFavoritesOnly(false); favoritesToggleRef.current?.focus(); }}>{t.common.showAll}</button>
           </div>}
           {!props.isLoading && collapsed && (isGroupedView && !search
-            ? groups.map(([name, items]) => <div key={name} className="rail-group" role="group" aria-label={name}>{items.map(renderEntry)}</div>)
+            ? groups.map(([name, items]) => <div key={name} className="rail-group" role="group" aria-label={groupLabel(name)}>{items.map(renderEntry)}</div>)
             : filtered.map(renderEntry))}
           {!props.isLoading && !collapsed && (isGroupedView && !search ? groups.map(([name, items]) => <div key={name}>
             <button className="group-header" type="button" aria-expanded={!collapsedGroups.has(name)} onClick={() => setCollapsedGroups((current) => {
               const next = new Set(current); if (next.has(name)) next.delete(name); else next.add(name); return next;
             })}>
               <ChevronIcon />
-              <span className="group-header-name">{name}</span><span className="group-header-count">{items.length}</span>
+              <span className="group-header-name">{groupLabel(name)}</span><span className="group-header-count">{items.length}</span>
             </button>
             {!collapsedGroups.has(name) && items.map(renderEntry)}
           </div>) : filtered.map(renderEntry))}
         </div>
       </div>
     </aside>
-    {!collapsed && <div className="pane-resizer" role="separator" aria-orientation="vertical" aria-label="一覧の幅" tabIndex={0}
+    {!collapsed && <div className="pane-resizer" role="separator" aria-orientation="vertical" aria-label={t.list.width} tabIndex={0}
       aria-valuemin={clampSidebarWidth(0)} aria-valuemax={clampSidebarWidth(Infinity, windowWidth)} aria-valuenow={shownSidebarWidth}
       onPointerDown={startResize} onKeyDown={resizeByKey} onDoubleClick={() => { setSidebarWidth(SIDEBAR_DEFAULT_WIDTH); saveSidebarWidth(SIDEBAR_DEFAULT_WIDTH); }} />}
-    <section className="vault-detail" ref={detailRef} aria-label={isFormOpen ? "新しい項目" : props.isEditingEntry ? "項目の編集" : "項目の詳細"}>
+    <section className="vault-detail" ref={detailRef} aria-label={isFormOpen ? t.common.newItem : props.isEditingEntry ? t.detail.editing : t.detail.label}>
       {showHeader && <div className="inspector-header">
         {selectedEntry && !isFormOpen && <button className="inspector-icon" type="button" disabled={busy}
-          aria-label="アイコンを編集" data-tooltip="アイコンを編集" aria-haspopup="dialog" aria-expanded={iconPicker?.id === selectedEntry.id}
+          aria-label={t.detail.editIcon} data-tooltip={t.detail.editIcon} aria-haspopup="dialog" aria-expanded={iconPicker?.id === selectedEntry.id}
           onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openIconPicker(selectedEntry.id, event.currentTarget, rect.left, rect.bottom + 6); }}>
           <EntryIconBadge name={selectedEntry.serviceName} icon={entryIcons[selectedEntry.id]} className="entry-badge--large" />
         </button>}
         <div className="inspector-heading">
-          <h1 className="inspector-title">{isFormOpen ? "新しい項目" : selectedEntry?.serviceName ?? ""}</h1>
+          <h1 className="inspector-title">{isFormOpen ? t.common.newItem : selectedEntry?.serviceName ?? ""}</h1>
           {selectedEntry && !isFormOpen && <p className="inspector-meta">
-            {entryTypeLabel(selectedEntry.type)} · 更新 {new Date(selectedEntry.updatedAt).toLocaleDateString("ja-JP")}
-            <span className="inspector-saved" role="status">{savedNotice ? "保存しました" : ""}</span>
+            {entryTypeLabel(selectedEntry.type)} · {t.detail.updated(formatDate(selectedEntry.updatedAt))}
+            <span className="inspector-saved" role="status">{savedNotice ? t.detail.saved : ""}</span>
           </p>}
         </div>
         {selectedEntry && !isFormOpen && !props.isEditingEntry && <div className="inspector-actions">
           {favoriteButton(selectedEntry.id, Boolean(selectedSummary?.favorite))}
-          <button className="btn" type="button" disabled={busy} onClick={props.onEditEntry}>編集</button>
-          <button className="btn btn--quiet-danger" type="button" disabled={busy} onClick={deleteSelected}>削除</button>
+          <button className="btn" type="button" disabled={busy} onClick={props.onEditEntry}>{t.common.edit}</button>
+          <button className="btn btn--quiet-danger" type="button" disabled={busy} onClick={deleteSelected}>{t.common.delete}</button>
         </div>}
       </div>}
-      {props.isLoadingDetail ? <p className="empty-state-text" role="status">開いています…</p> : isFormOpen || selectedEntry ?
+      {props.isLoadingDetail ? <p className="empty-state-text" role="status">{t.common.opening}</p> : isFormOpen || selectedEntry ?
         <EntryEditor key={isFormOpen ? "new" : selectedEntry!.id}
           entry={isFormOpen ? null : selectedEntry} isEditing={isFormOpen || props.isEditingEntry} busy={busy} isSaving={props.isCreating || props.isUpdating}
           isGenerating={props.isGeneratingPassword} onDirtyChange={props.onDirtyChange}
           onGenerate={props.onGeneratePassword}
           onCopy={(value, label) => props.onCopyToClipboard(value, label, !isFormOpen && !props.isEditingEntry ? selectedEntry?.id : undefined)}
           onOpenUrl={!isFormOpen && !props.isEditingEntry && selectedEntry ? () => props.onOpenUrl(selectedEntry.id) : undefined}
+          onDragPassword={!isFormOpen && !props.isEditingEntry && selectedEntry && props.onDragPassword ? () => props.onDragPassword!(selectedEntry.id) : undefined}
           onSave={async (payload) => {
             if (isFormOpen) { await props.onCreateEntry(payload); props.onFormOpenChange(false); }
             else if (selectedEntry) await props.onUpdateEntry(selectedEntry.id, payload);
@@ -439,18 +445,18 @@ export function VaultDashboard(props: VaultDashboardProps) {
           onCancel={cancelEditing} /> :
         props.isLoading ? null : entries.length === 0 ? <div className="inspector-empty">
           <span className="inspector-empty-mark" aria-hidden="true"><EntriesIcon /></span>
-          <h2>最初のパスワードを追加しましょう</h2>
-          <p>バックアップがある場合は、「ツール」の「バックアップ」から読み込めます。</p>
+          <h2>{t.detail.firstTitle}</h2>
+          <p>{t.detail.firstNote}</p>
           <div className="inspector-empty-actions">
-            <button className="btn btn--primary" type="button" disabled={busy} onClick={openCreate}><PlusIcon />新しい項目</button>
+            <button className="btn btn--primary" type="button" disabled={busy} onClick={openCreate}><PlusIcon />{t.common.newItem}</button>
           </div>
         </div> : <div className="inspector-empty">
           <span className="inspector-empty-mark" aria-hidden="true"><EntriesIcon /></span>
-          <h2>項目を選ぶと、ここに表示されます</h2>
-          <p>一覧から選んだり、名前やログインIDで検索したりできます。</p>
+          <h2>{t.detail.chooseTitle}</h2>
+          <p>{t.detail.chooseNote}</p>
           <div className="inspector-empty-actions">
-            <button className="btn" type="button" onClick={focusSearchBox}><SearchIcon />検索<kbd className="kbd-hint">Ctrl+F</kbd></button>
-            <button className="btn" type="button" disabled={busy} onClick={openCreate}><PlusIcon />新しい項目<kbd className="kbd-hint">Ctrl+N</kbd></button>
+            <button className="btn" type="button" onClick={focusSearchBox}><SearchIcon />{t.common.search}<kbd className="kbd-hint">Ctrl+F</kbd></button>
+            <button className="btn" type="button" disabled={busy} onClick={openCreate}><PlusIcon />{t.common.newItem}<kbd className="kbd-hint">Ctrl+N</kbd></button>
           </div>
         </div>}
       <FeedbackToast errorMessage={props.errorMessage} copyNotice={props.copyNotice} />

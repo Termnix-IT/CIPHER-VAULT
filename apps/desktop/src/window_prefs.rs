@@ -1,6 +1,8 @@
 //! Desktop-only settings live beside the vault so they are available while it is locked.
 
+use crate::errors::DesktopError;
 use crate::global_hotkey::Hotkey;
+use crate::i18n::LanguageSetting;
 use cipher_vault_core::files;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -9,7 +11,6 @@ use std::path::Path;
 
 const NAME: &str = "window-prefs.json";
 const MAX_BYTES: u64 = 4096;
-pub const SAVE_FAILED: &str = "設定を保存できませんでした";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompactBounds {
@@ -39,11 +40,17 @@ pub struct WindowPrefs {
     pub close_to_tray: bool,
     /// Say so the first time the window goes to the tray after each start.
     pub tray_notice: bool,
+    /// Whether a login's password can be dragged into another app. Off until the user turns it on.
+    pub drag_password: bool,
+    pub language: LanguageSetting,
 }
 
 impl Default for WindowPrefs {
     fn default() -> Self {
-        Self { global_shortcut: None, summon_compact: true, compact_bounds: None, close_to_tray: true, tray_notice: true }
+        Self {
+            global_shortcut: None, summon_compact: true, compact_bounds: None, close_to_tray: true, tray_notice: true, drag_password: false,
+            language: LanguageSetting::Auto,
+        }
     }
 }
 
@@ -61,13 +68,16 @@ impl WindowPrefs {
                 // Files from before the tray have neither, and get the defaults.
                 close_to_tray: value.get("closeToTray").and_then(Value::as_bool).unwrap_or(true),
                 tray_notice: value.get("trayNotice").and_then(Value::as_bool).unwrap_or(true),
+                // Anything but an explicit true leaves it off.
+                drag_password: value.get("dragPassword").and_then(Value::as_bool).unwrap_or(false),
+                language: value.get("language").and_then(Value::as_str).and_then(LanguageSetting::parse).unwrap_or_default(),
             })
         };
         read().unwrap_or_default()
     }
 
-    pub fn save(&self, dir: &Path) -> Result<(), String> {
-        let failed = || SAVE_FAILED.to_string();
+    pub fn save(&self, dir: &Path) -> Result<(), DesktopError> {
+        let failed = || DesktopError::SettingsSaveFailed;
         let dir = files::data_root(dir).map_err(|_| failed())?;
         let destination = files::safe_path(&dir, &[NAME], false, true).map_err(|_| failed())?;
         let bounds = self.compact_bounds.map(|bounds| {
@@ -81,6 +91,8 @@ impl WindowPrefs {
             "compactBounds": bounds,
             "closeToTray": self.close_to_tray,
             "trayNotice": self.tray_notice,
+            "dragPassword": self.drag_password,
+            "language": self.language.code(),
         });
         let pending = dir.join(format!(".{NAME}.{}.tmp", uuid::Uuid::new_v4()));
         let mut file = OpenOptions::new().write(true).create_new(true).open(&pending).map_err(|_| failed())?;
@@ -98,6 +110,7 @@ impl WindowPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Language;
     use std::path::PathBuf;
 
     struct TemporaryDirectory(PathBuf);
@@ -119,7 +132,11 @@ mod tests {
     #[test]
     fn defaults_for_missing_or_unreadable_settings() {
         let dir = TemporaryDirectory::new();
-        assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs { global_shortcut: None, summon_compact: true, compact_bounds: None, close_to_tray: true, tray_notice: true });
+        assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs::default());
+        let WindowPrefs { global_shortcut, summon_compact, compact_bounds, close_to_tray, tray_notice, drag_password, language } = WindowPrefs::default();
+        assert_eq!((global_shortcut, summon_compact, compact_bounds, close_to_tray, tray_notice), (None, true, None, true, true));
+        assert!(!drag_password, "dragging a password starts off");
+        assert_eq!(language, LanguageSetting::Auto);
         fs::write(dir.0.join(NAME), b"not JSON").unwrap();
         assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs::default());
     }
@@ -133,6 +150,8 @@ mod tests {
             compact_bounds: Some(CompactBounds { x: -100, y: 80, width: 400.5, height: 640.0 }),
             close_to_tray: false,
             tray_notice: false,
+            drag_password: true,
+            language: LanguageSetting::Fixed(Language::En),
         };
         prefs.save(&dir.0).unwrap();
         assert_eq!(WindowPrefs::load(&dir.0), prefs);
@@ -145,6 +164,8 @@ mod tests {
                 "compactBounds": { "x": -100, "y": 80, "width": 400.5, "height": 640.0 },
                 "closeToTray": false,
                 "trayNotice": false,
+                "dragPassword": true,
+                "language": "en",
             })
         );
         WindowPrefs::default().save(&dir.0).unwrap();
@@ -179,6 +200,19 @@ mod tests {
         assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs { summon_compact: false, ..WindowPrefs::default() });
         fs::write(&path, br#"{"closeToTray":false,"trayNotice":"no"}"#).unwrap();
         assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs { close_to_tray: false, ..WindowPrefs::default() });
+    }
+
+    #[test]
+    fn dragging_and_the_language_start_at_their_defaults() {
+        let dir = TemporaryDirectory::new();
+        let path = dir.0.join(NAME);
+        for saved in [&br#"{"closeToTray":true}"#[..], br#"{"dragPassword":1,"language":"fr"}"#, br#"{"dragPassword":"true","language":null}"#] {
+            fs::write(&path, saved).unwrap();
+            assert_eq!(WindowPrefs::load(&dir.0), WindowPrefs::default());
+        }
+        fs::write(&path, br#"{"dragPassword":true,"language":"ja"}"#).unwrap();
+        let expected = WindowPrefs { drag_password: true, language: LanguageSetting::Fixed(Language::Ja), ..WindowPrefs::default() };
+        assert_eq!(WindowPrefs::load(&dir.0), expected);
     }
 
     #[test]

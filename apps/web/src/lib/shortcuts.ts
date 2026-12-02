@@ -24,9 +24,8 @@ export function shortcutOf(event: Keys): Shortcut | null {
   }
 }
 
-/** The same messages as apps/desktop/src/global_hotkey.rs, which checks the key again before registering it. */
-export const GLOBAL_SHORTCUT_FORM = "呼び出しキーは、Ctrl・Alt・Shiftのうち2つ以上と、英数字・F1〜F11・Spaceのいずれかを組み合わせてください";
-export const GLOBAL_SHORTCUT_IN_APP = "このキーはアプリの中で使っているため選べません";
+/** Why a key cannot be chosen, by the codes of apps/desktop/src/global_hotkey.rs, which checks the key again. */
+export type ShortcutProblem = "shortcutInvalid" | "shortcutReserved";
 const IN_APP = ["Ctrl+Shift+C", "Ctrl+Shift+M"];
 
 // The Windows key code where the event has one: RegisterHotKey reads keys by it, so a key recorded on
@@ -50,11 +49,11 @@ function keyName(code: string, keyCode = 0) {
  * null while only modifier keys are down. Two or more of Ctrl, Alt and Shift are needed, so ordinary app
  * shortcuts such as Ctrl+S stay with the app in use; the Windows key is left to Windows.
  */
-export function globalShortcutOf(event: Keys & { keyCode?: number }): { text: string } | { problem: string } | null {
+export function globalShortcutOf(event: Keys & { keyCode?: number }): { text: string } | { problem: ShortcutProblem } | null {
   if (/^(Control|Alt|Shift|Meta|OS)(Left|Right)?$/.test(event.code)) return null;
   const modifiers = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift"].filter(Boolean);
   const key = keyName(event.code, event.keyCode);
-  if (event.metaKey || !key || modifiers.length < 2) return { problem: GLOBAL_SHORTCUT_FORM };
+  if (event.metaKey || !key || modifiers.length < 2) return { problem: "shortcutInvalid" };
   const text = [...modifiers, key].join("+");
-  return IN_APP.includes(text) ? { problem: GLOBAL_SHORTCUT_IN_APP } : { text };
+  return IN_APP.includes(text) ? { problem: "shortcutReserved" } : { text };
 }

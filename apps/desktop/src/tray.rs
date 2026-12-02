@@ -8,6 +8,7 @@
 //! WM_COMMAND, so no other program can choose an item by sending the window a message. Another
 //! program can only make the window appear (see `summon_running`), which it could do anyway.
 
+use crate::i18n::Language;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +45,6 @@ const LOCKED_ICON: &[u8] = include_bytes!("../../../build/tray-locked.ico");
 const UNLOCKED_ICON: &[u8] = include_bytes!("../../../build/tray-unlocked.ico");
 
 pub const NOTICE_TITLE: &str = "CIPHER VAULT";
-pub const NOTICE_TEXT: &str = "タスクトレイで動作しています。終了するときは、アイコンを右クリックして「アプリを終了」を選んでください。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
@@ -79,18 +79,19 @@ pub struct MenuItem {
 
 /// The menu for the current state. Locking and the settings need an open vault; the settings are
 /// never reached from the lock screen, so this cannot get around the master password.
-pub fn menu_items(unlocked: bool) -> [MenuItem; 4] {
+pub fn menu_items(language: Language, unlocked: bool) -> [MenuItem; 4] {
+    let texts = language.texts();
     [
-        MenuItem { command: TrayCommand::Open, label: "CIPHER VAULTを開く", enabled: true },
-        MenuItem { command: TrayCommand::Lock, label: "ロックする", enabled: unlocked },
-        MenuItem { command: TrayCommand::Settings, label: "設定…", enabled: unlocked },
-        MenuItem { command: TrayCommand::Quit, label: "アプリを終了", enabled: true },
+        MenuItem { command: TrayCommand::Open, label: texts.tray_open, enabled: true },
+        MenuItem { command: TrayCommand::Lock, label: texts.tray_lock, enabled: unlocked },
+        MenuItem { command: TrayCommand::Settings, label: texts.tray_settings, enabled: unlocked },
+        MenuItem { command: TrayCommand::Quit, label: texts.tray_quit, enabled: true },
     ]
 }
 
 /// The tooltip names only the app and the state, never anything from the vault.
-pub fn tooltip(unlocked: bool) -> &'static str {
-    if unlocked { "CIPHER VAULT（解錠中）" } else { "CIPHER VAULT（ロック中）" }
+pub fn tooltip(language: Language, unlocked: bool) -> &'static str {
+    if unlocked { language.texts().tray_unlocked } else { language.texts().tray_locked }
 }
 
 /// The hidden window's title. It carries the folder's key, so a second launch finds the app that
@@ -171,16 +172,23 @@ impl Drop for Icons {
     }
 }
 
+/// What the icon follows. The tooltip is in the display language.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TrayState {
+    pub unlocked: bool,
+    pub language: Language,
+}
+
 type Handler = Box<dyn Fn(TrayCommand) + Send + Sync>;
-type StateReader = Box<dyn Fn() -> bool + Send + Sync>;
+type StateReader = Box<dyn Fn() -> TrayState + Send + Sync>;
 
 struct TrayThread {
     /// Whether the icon is in the notification area now, shared with `Tray::available`.
     shown: Arc<AtomicBool>,
-    unlocked: Cell<bool>,
+    state: Cell<TrayState>,
     icons: RefCell<Icons>,
     taskbar_created: u32,
-    is_unlocked: StateReader,
+    read_state: StateReader,
     on_command: Handler,
 }
 
@@ -203,8 +211,8 @@ fn add(window: HWND, tray: &TrayThread) -> bool {
     let mut icon = data(window);
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     icon.uCallbackMessage = CALLBACK;
-    icon.hIcon = tray.icons.borrow().get(tray.unlocked.get());
-    icon.szTip = copy_text(tooltip(tray.unlocked.get()));
+    icon.hIcon = tray.icons.borrow().get(tray.state.get().unlocked);
+    icon.szTip = copy_text(tooltip(tray.state.get().language, tray.state.get().unlocked));
     let added = unsafe { Shell_NotifyIconW(NIM_ADD, &icon) }.as_bool();
     tray.shown.store(added, Ordering::SeqCst);
     if added {
@@ -217,33 +225,35 @@ fn add(window: HWND, tray: &TrayThread) -> bool {
 fn update(window: HWND, tray: &TrayThread) {
     let mut icon = data(window);
     icon.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
-    icon.hIcon = tray.icons.borrow().get(tray.unlocked.get());
-    icon.szTip = copy_text(tooltip(tray.unlocked.get()));
+    icon.hIcon = tray.icons.borrow().get(tray.state.get().unlocked);
+    icon.szTip = copy_text(tooltip(tray.state.get().language, tray.state.get().unlocked));
     if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) }.as_bool() {
         add(window, tray);
     }
 }
 
-fn notice(window: HWND) {
+fn notice(window: HWND, tray: &TrayThread) {
     let mut icon = data(window);
     icon.uFlags = NIF_INFO;
-    icon.szInfo = copy_text(NOTICE_TEXT);
+    icon.szInfo = copy_text((tray.read_state)().language.texts().tray_notice);
     icon.szInfoTitle = copy_text(NOTICE_TITLE);
     icon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
     let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) };
 }
 
-fn set_unlocked(window: HWND, tray: &TrayThread, unlocked: bool) {
-    if tray.unlocked.replace(unlocked) != unlocked {
+/// Reads the vault's own state, so no other program can make the icon show the wrong one.
+fn refresh(window: HWND, tray: &TrayThread) -> TrayState {
+    let state = (tray.read_state)();
+    if tray.state.replace(state) != state {
         update(window, tray);
     }
+    state
 }
 
 fn show_menu(window: HWND, tray: &TrayThread, x: i32, y: i32) {
     // Read now rather than trusting the last report, which may be up to half a second old.
-    let unlocked = (tray.is_unlocked)();
-    set_unlocked(window, tray, unlocked);
-    let items = menu_items(unlocked);
+    let state = refresh(window, tray);
+    let items = menu_items(state.language, state.unlocked);
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         for (index, item) in items.iter().enumerate() {
@@ -281,9 +291,10 @@ unsafe extern "system" fn window_procedure(window: HWND, message: u32, wparam: W
                 Some(Action::Menu) => show_menu(window, tray, i32::from(wparam.0 as i16), i32::from((wparam.0 >> 16) as i16)),
                 None => {}
             },
-            // The vault itself is asked, so no other program can make the icon show the wrong state.
-            SET_STATE => set_unlocked(window, tray, (tray.is_unlocked)()),
-            SHOW_NOTICE => notice(window),
+            SET_STATE => {
+                refresh(window, tray);
+            }
+            SHOW_NOTICE => notice(window, tray),
             SUMMON => (tray.on_command)(TrayCommand::Open),
             WM_DISPLAYCHANGE => {
                 *tray.icons.borrow_mut() = Icons::load();
@@ -320,7 +331,7 @@ pub struct Tray {
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
 impl Tray {
-    pub fn start(folder_key: &str, is_unlocked: StateReader, on_command: Handler) -> Result<Self, String> {
+    pub fn start(folder_key: &str, read_state: StateReader, on_command: Handler) -> Result<Self, String> {
         let title = HSTRING::from(window_title(folder_key));
         let (ready, result) = std::sync::mpsc::channel();
         let (end, ended) = std::sync::mpsc::channel();
@@ -343,13 +354,13 @@ impl Tray {
                             return;
                         }
                     };
-                let unlocked = is_unlocked();
+                let current = read_state();
                 let state = TrayThread {
                     shown: Arc::clone(&shared),
-                    unlocked: Cell::new(unlocked),
+                    state: Cell::new(current),
                     icons: RefCell::new(Icons::load()),
                     taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
-                    is_unlocked,
+                    read_state,
                     on_command,
                 };
                 TRAY.with(|tray| {
@@ -386,7 +397,7 @@ impl Tray {
         HWND(self.window as _)
     }
 
-    /// Asks the tray to show the vault's state, which its thread reads itself. It returns at once.
+    /// Asks the tray to show the vault's state and the language, which its thread reads itself. It returns at once.
     pub fn refresh_state(&self) {
         let _ = unsafe { PostMessageW(Some(self.hwnd()), SET_STATE, WPARAM(0), LPARAM(0)) };
     }
@@ -434,10 +445,10 @@ mod tests {
 
     #[test]
     fn locking_and_the_settings_need_an_open_vault() {
-        let enabled = |unlocked| menu_items(unlocked).map(|item| (item.command, item.enabled));
+        let enabled = |unlocked| menu_items(Language::Ja, unlocked).map(|item| (item.command, item.enabled));
         assert_eq!(enabled(true), [(TrayCommand::Open, true), (TrayCommand::Lock, true), (TrayCommand::Settings, true), (TrayCommand::Quit, true)]);
         assert_eq!(enabled(false), [(TrayCommand::Open, true), (TrayCommand::Lock, false), (TrayCommand::Settings, false), (TrayCommand::Quit, true)]);
-        for item in menu_items(true) {
+        for item in menu_items(Language::En, true) {
             assert_eq!(TrayCommand::parse(item.command.name()), Some(item.command));
         }
         assert_eq!(TrayCommand::parse("unlock"), None);
@@ -445,11 +456,16 @@ mod tests {
 
     #[test]
     fn the_tooltip_names_only_the_app_and_the_state() {
-        assert_eq!(tooltip(false), "CIPHER VAULT（ロック中）");
-        assert_eq!(tooltip(true), "CIPHER VAULT（解錠中）");
+        assert_eq!(tooltip(Language::Ja, false), "CIPHER VAULT（ロック中）");
+        assert_eq!(tooltip(Language::Ja, true), "CIPHER VAULT（解錠中）");
+        assert_eq!(tooltip(Language::En, false), "CIPHER VAULT (locked)");
+        assert_eq!(tooltip(Language::En, true), "CIPHER VAULT (unlocked)");
         // The shell cuts a tooltip at 127 characters and a notice at 255.
-        assert!(tooltip(true).encode_utf16().count() < 128);
-        assert!(NOTICE_TEXT.encode_utf16().count() < 256 && NOTICE_TITLE.encode_utf16().count() < 64);
+        for language in [Language::Ja, Language::En] {
+            assert!(tooltip(language, true).encode_utf16().count() < 128);
+            assert!(language.texts().tray_notice.encode_utf16().count() < 256);
+        }
+        assert!(NOTICE_TITLE.encode_utf16().count() < 64);
         assert_eq!(&copy_text::<4>("abcdef")[..], &[97, 98, 99, 0]);
     }
 

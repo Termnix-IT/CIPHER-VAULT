@@ -1,6 +1,8 @@
 //! Expiring clipboard, following apps/electron/src/expiring-clipboard.ts. Only a digest and a
 //! random owner token are retained, never the copied text.
 
+use crate::errors::DesktopError;
+use cipher_vault_core::error::VaultError;
 use cipher_vault_core::session::Stamp;
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
@@ -9,9 +11,6 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub const CLEAR_AFTER: Duration = Duration::from_secs(30);
-const BUSY: &str = "コピー処理の完了を待ってください";
-const WRITE_FAILED: &str = "クリップボードへコピーできませんでした";
-const CHANGED_DURING_COPY: &str = "コピー中に保管庫の状態または期限が変わりました";
 
 #[derive(Debug)]
 pub struct ClipboardUnavailable;
@@ -55,17 +54,17 @@ impl ExpiringClipboard {
         Self { port, lease: Mutex::new(None) }
     }
 
-    pub fn copy(&self, text: &str, assert_current: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    pub fn copy(&self, text: &str, assert_current: impl Fn() -> Result<(), VaultError>) -> Result<(), VaultError> {
         self.copy_at(text, assert_current, Stamp::now)
     }
 
-    fn copy_at(&self, text: &str, assert_current: impl Fn() -> Result<(), String>, now: impl Fn() -> Stamp) -> Result<(), String> {
+    fn copy_at(&self, text: &str, assert_current: impl Fn() -> Result<(), VaultError>, now: impl Fn() -> Stamp) -> Result<(), VaultError> {
         // Duplicate copies are refused instead of being queued with their text.
-        let mut lease = self.lease.try_lock().map_err(|_| BUSY)?;
+        let mut lease = self.lease.try_lock().map_err(|_| DesktopError::ClipboardBusy.vault_error(500))?;
         assert_current()?;
         let candidate = Lease { owner: Uuid::new_v4().to_string(), digest: Zeroizing::new(visible_text_digest(text)), started: now() };
         // A failed write leaves the previous lease and its original deadline in place.
-        self.port.write(text, &candidate.owner).map_err(|_| WRITE_FAILED)?;
+        self.port.write(text, &candidate.owner).map_err(|_| DesktopError::ClipboardWriteFailed.vault_error(500))?;
         *lease = Some(candidate);
         let verdict = assert_current();
         let expired = lease.as_ref().is_some_and(|current| current.expired_at(now()));
@@ -73,7 +72,7 @@ impl ExpiringClipboard {
             return Ok(());
         }
         self.clear_lease(&mut lease);
-        Err(verdict.err().unwrap_or_else(|| CHANGED_DURING_COPY.to_string()))
+        Err(verdict.err().unwrap_or_else(|| DesktopError::ChangedDuringCopy.vault_error(500)))
     }
 
     /// Returns false when the clipboard could not be read. The lease stays for a retry and
@@ -161,6 +160,7 @@ pub mod fake {
 mod tests {
     use super::fake::FakeClipboard;
     use super::*;
+    use cipher_vault_core::error::{changed, locked};
     use std::cell::Cell;
 
     fn fixture() -> (ExpiringClipboard, FakeClipboard) {
@@ -168,7 +168,7 @@ mod tests {
         (ExpiringClipboard::new(Box::new(port.clone())), port)
     }
 
-    fn current() -> Result<(), String> {
+    fn current() -> Result<(), VaultError> {
         Ok(())
     }
 
@@ -246,7 +246,7 @@ mod tests {
 
         *port.fail_write.lock().unwrap() = true;
         let failed = later(start, Duration::from_secs(20));
-        assert_eq!(clipboard.copy_at("failed", current, || failed).unwrap_err(), WRITE_FAILED);
+        assert_eq!(clipboard.copy_at("failed", current, || failed).unwrap_err(), DesktopError::ClipboardWriteFailed.vault_error(500));
         clipboard.tick_at(later(second, CLEAR_AFTER));
         assert_eq!(text_of(&port), None, "the second copy keeps its own deadline");
     }
@@ -257,16 +257,16 @@ mod tests {
         let calls = Cell::new(0);
         let result = clipboard.copy("late secret", || {
             calls.set(calls.get() + 1);
-            if calls.get() == 1 { Ok(()) } else { Err("session changed".to_string()) }
+            if calls.get() == 1 { Ok(()) } else { Err(changed()) }
         });
-        assert_eq!(result.unwrap_err(), "session changed");
+        assert_eq!(result.unwrap_err(), changed());
         assert_eq!(text_of(&port), None);
     }
 
     #[test]
     fn a_session_that_is_already_gone_never_writes() {
         let (clipboard, port) = fixture();
-        assert_eq!(clipboard.copy("secret", || Err("locked".to_string())).unwrap_err(), "locked");
+        assert_eq!(clipboard.copy("secret", || Err(locked())).unwrap_err(), locked());
         assert_eq!(text_of(&port), None);
     }
 
@@ -279,7 +279,7 @@ mod tests {
             calls.set(calls.get() + 1);
             if calls.get() == 1 { start } else { later(start, CLEAR_AFTER) }
         });
-        assert_eq!(result.unwrap_err(), CHANGED_DURING_COPY);
+        assert_eq!(result.unwrap_err(), DesktopError::ChangedDuringCopy.vault_error(500));
         assert_eq!(text_of(&port), None);
     }
 
@@ -301,7 +301,7 @@ mod tests {
     fn a_second_copy_during_a_copy_is_refused_without_writing() {
         let (clipboard, port) = fixture();
         let result = clipboard.copy("outer", || clipboard.copy("inner", current));
-        assert_eq!(result.unwrap_err(), BUSY);
+        assert_eq!(result.unwrap_err(), DesktopError::ClipboardBusy.vault_error(500));
         assert_eq!(text_of(&port), None, "the first copy also gave up before writing");
     }
 

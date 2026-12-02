@@ -1,32 +1,33 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type DesktopSettingsState, type GlobalShortcutState } from "@password-manager/shared/types";
-import { fetchVaultStatus, getDesktopSettings, getGlobalShortcut, setAutoLock, setDesktopSettings, setGlobalShortcut } from "../lib/api";
+import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type DesktopSettingsState, type GlobalShortcutState, type LanguageSetting, type LanguageState } from "@password-manager/shared/types";
+import { fetchVaultStatus, getDesktopSettings, getGlobalShortcut, setAutoLock, setDesktopSettings, setGlobalShortcut, setPasswordDrag } from "../lib/api";
 import { showModalDialog } from "../lib/modal";
-import { globalShortcutOf } from "../lib/shortcuts";
+import { globalShortcutOf, type ShortcutProblem } from "../lib/shortcuts";
+import { errorText, LANGUAGE_NAMES, t, type LiveText } from "../lib/i18n";
 import { CloseIcon, WarningIcon } from "./Icons";
 
 const OFF = "off";
-
-/** "5分" or "1時間", as the menus and the lock notice say it. */
-export function autoLockText(minutes: number) {
-  return minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}時間` : `${minutes}分`;
-}
+/** What is saved on its own, so a failure can name what took effect. */
+type Part = "autoLockPart" | "dragPart" | "hotkeyPart" | "desktopPart" | "languagePart";
 
 type SettingsDialogProps = {
   open: boolean;
   autoLockMinutes: AutoLockMinutes | undefined;
   onClose: () => void;
-  onSaved: (message: string) => void;
-  /** The saved tray settings, so the title bar names what its close button does. */
+  onSaved: (message: LiveText) => void;
+  /** null until the desktop has answered. */
+  language: LanguageState | null;
+  onLanguageChange: (setting: LanguageSetting) => Promise<void>;
+  /** The saved settings, for what the rest of the screen shows by them. */
   onDesktopSettings: (settings: DesktopSettingsState) => void;
 };
 
 /**
- * The app's settings: the auto-lock time, saved beside the vault so it applies before unlocking too,
+ * The app's settings: the display language, the auto-lock time, saved beside the vault so it applies before unlocking too,
  * the call-up shortcut, which works while other apps are in use (apps/desktop/src/global_hotkey.rs), and
  * the tray and the start at sign-in (apps/desktop/src/tray.rs, autostart.rs).
  */
-export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesktopSettings }: SettingsDialogProps) {
+export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, language, onLanguageChange, onDesktopSettings }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const current = autoLockMinutes === undefined ? "" : autoLockMinutes === null ? OFF : String(autoLockMinutes);
@@ -35,13 +36,16 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
   const [shortcut, setShortcut] = useState<string | null>(null);
   const [summonCompact, setSummonCompact] = useState(true);
   const [recording, setRecording] = useState(false);
-  const [keyProblem, setKeyProblem] = useState("");
+  const [keyProblem, setKeyProblem] = useState<ShortcutProblem | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [desktop, setDesktop] = useState<DesktopSettingsState | null>(null);
   const [desktopLoadFailed, setDesktopLoadFailed] = useState(false);
   const [closeToTray, setCloseToTray] = useState(true);
   const [trayNotice, setTrayNotice] = useState(true);
   const [autostart, setAutostart] = useState(false);
+  const [dragPassword, setDragPassword] = useState(false);
+  const currentLanguageSetting = language?.setting ?? "";
+  const [languageChoice, setLanguageChoice] = useState<LanguageSetting | "">(currentLanguageSetting);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   // Each opening reads the key again; an answer for an earlier opening is dropped.
@@ -51,12 +55,12 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
-      setChoice(current); setError(""); setKeyProblem(""); setRecording(false); setHotkey(null); setLoadFailed(false);
+      setChoice(current); setLanguageChoice(currentLanguageSetting); setError(""); setKeyProblem(null); setRecording(false); setHotkey(null); setLoadFailed(false);
       setDesktop(null); setDesktopLoadFailed(false);
       const reading = ++opening.current;
       void getDesktopSettings().then((state) => {
         if (reading !== opening.current) return;
-        setDesktop(state); setCloseToTray(state.closeToTray); setTrayNotice(state.trayNotice); setAutostart(state.autostart.enabled);
+        setDesktop(state); setCloseToTray(state.closeToTray); setTrayNotice(state.trayNotice); setAutostart(state.autostart.enabled); setDragPassword(state.dragPassword);
       }, () => { if (reading === opening.current) setDesktopLoadFailed(true); });
       void getGlobalShortcut().then((state) => {
         if (reading !== opening.current) return;
@@ -73,62 +77,76 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
   const hotkeyChanged = hotkey !== null && (shortcut !== hotkey.shortcut || summonCompact !== hotkey.summonCompact);
   const desktopChanged = desktop !== null &&
     (closeToTray !== desktop.closeToTray || trayNotice !== desktop.trayNotice || autostart !== desktop.autostart.enabled);
-  const changed = autoLockChanged || hotkeyChanged || desktopChanged;
+  const dragChanged = desktop !== null && dragPassword !== desktop.dragPassword;
+  const languageChanged = languageChoice !== "" && languageChoice !== currentLanguageSetting;
+  const changed = autoLockChanged || dragChanged || hotkeyChanged || desktopChanged || languageChanged;
 
   async function save() {
     if (!changed) return;
     setSaving(true); setError("");
-    const messages: string[] = [];
+    // Read once everything is saved, so they are in the language chosen here.
+    const messages: LiveText[] = [];
     // What has been saved so far, and what is being saved, so a failure can say which part took effect.
-    const saved: string[] = [];
-    let part = "自動ロックの時間";
+    const saved: Part[] = [];
+    let part: Part = "autoLockPart";
     try {
       if (autoLockChanged) {
         const minutes = choice === OFF ? null : Number(choice) as Exclude<AutoLockMinutes, null>;
         await setAutoLock({ autoLockMinutes: minutes });
         await fetchVaultStatus().catch(() => undefined);
-        messages.push(minutes === null ? "時間による自動ロックを無効にしました" : `${autoLockText(minutes)}操作がないとロックします`);
+        messages.push(() => minutes === null ? t.settings.autoLockOff : t.settings.autoLockOn(minutes));
+        saved.push(part);
+      }
+      if (dragChanged) {
+        part = "dragPart";
+        const state = await setPasswordDrag(dragPassword);
+        setDesktop(state); onDesktopSettings(state);
+        messages.push(() => state.dragPassword ? t.settings.dragOn : t.settings.dragOff);
         saved.push(part);
       }
       if (hotkeyChanged) {
-        part = "呼び出しキー";
+        part = "hotkeyPart";
         const state = await setGlobalShortcut({ shortcut, summonCompact });
         setHotkey(state);
-        messages.push(state.shortcut ? `${state.shortcut}で呼び出せます` : "呼び出しキーを「なし」にしました");
+        messages.push(() => state.shortcut ? t.settings.hotkeyOn(state.shortcut) : t.settings.hotkeyOff);
         saved.push(part);
       }
       if (desktopChanged) {
-        part = "タスクトレイと起動の設定";
+        part = "desktopPart";
         const state = await setDesktopSettings({ closeToTray, trayNotice, autostart });
         setDesktop(state); onDesktopSettings(state);
-        messages.push(state.closeToTray ? "ウィンドウを閉じるとタスクトレイに格納します" : "ウィンドウを閉じるとアプリを終了します");
-        if (autostart !== desktop.autostart.enabled) messages.push(state.autostart.enabled ? "サインイン時に起動します" : "サインイン時には起動しません");
+        messages.push(() => state.closeToTray ? t.settings.trayOn : t.settings.trayOff);
+        if (autostart !== desktop.autostart.enabled) messages.push(() => state.autostart.enabled ? t.settings.autostartOn : t.settings.autostartOff);
+        saved.push(part);
+      }
+      if (languageChanged) {
+        part = "languagePart";
+        await onLanguageChange(languageChoice);
+        messages.push(() => t.settings.languageSaved);
         saved.push(part);
       }
       dialogRef.current?.close();
-      onSaved(messages.join("。"));
+      onSaved(() => t.settings.joinNotices(messages.map((message) => message())));
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "設定を保存できませんでした";
+      const message = errorText(reason, t.settings.saveFailed);
       // An earlier part may already be saved when a later one is not; say which parts took effect.
-      // The reason ends the sentence, with one 。 even if it brings its own.
-      const sentence = message.endsWith("。") ? message : `${message}。`;
-      setError(saved.length ? `${saved.join("と")}は保存しましたが、${part}は保存できませんでした。${sentence}` : message);
+      setError(saved.length ? t.settings.partlySaved(saved.map((name) => t.settings[name]), t.settings[part], message) : message);
     } finally { setSaving(false); }
   }
 
   function record(event: ReactKeyboardEvent) {
     if (!recording) return;
     // Tab leaves the button as usual, and a key typed into the input method is not a shortcut.
-    if (event.key === "Tab" && !event.ctrlKey && !event.altKey) { setRecording(false); setKeyProblem(""); return; }
+    if (event.key === "Tab" && !event.ctrlKey && !event.altKey) { setRecording(false); setKeyProblem(null); return; }
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     // The other keys are read here only: the dialog's own Escape and the app's shortcuts never see them.
     event.preventDefault(); event.stopPropagation();
-    if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey) { setRecording(false); setKeyProblem(""); return; }
+    if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey) { setRecording(false); setKeyProblem(null); return; }
     if (event.repeat) return;
     const named = globalShortcutOf(event.nativeEvent);
     if (!named) return;
     if ("problem" in named) { setKeyProblem(named.problem); return; }
-    setShortcut(named.text); setKeyProblem(""); setRecording(false);
+    setShortcut(named.text); setKeyProblem(null); setRecording(false);
   }
 
   const busyDesktop = saving || desktop === null;
@@ -138,61 +156,90 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
     onClose={() => { setDesktop(null); setHotkey(null); onClose(); }}
     onCancel={(event) => { if (saving || recording) event.preventDefault(); }}>
     <header className="vault-tool-heading settings-heading">
-      <h2 id="settings-title">設定</h2>
-      <button className="icon-btn" type="button" aria-label="閉じる" data-tooltip="閉じる" disabled={saving} onClick={() => dialogRef.current?.close()}><CloseIcon /></button>
+      <h2 id="settings-title">{t.settings.title}</h2>
+      <button className="icon-btn" type="button" aria-label={t.common.close} data-tooltip={t.common.close} disabled={saving} onClick={() => dialogRef.current?.close()}><CloseIcon /></button>
     </header>
     <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <div className="dialog-body settings-body" ref={bodyRef}>
-        <section className="settings-section" aria-labelledby="settings-security">
-          <h3 className="settings-section-title" id="settings-security">セキュリティ</h3>
+        <section className="settings-section" aria-labelledby="settings-display">
+          <h3 className="settings-section-title" id="settings-display">{t.settings.display}</h3>
           <div className="settings-row">
             <span className="settings-row-text">
-              <label className="settings-row-label" htmlFor="settings-auto-lock">自動ロック</label>
-              <span className="settings-row-note" id="settings-auto-lock-note">パソコンの画面ロック・スリープ・アプリの終了では、この設定にかかわらずロックします。</span>
+              <label className="settings-row-label" htmlFor="settings-language">{t.settings.language}</label>
+              <span className="settings-row-note" id="settings-language-note">{t.settings.languageNote}</span>
+            </span>
+            <select className="settings-select" id="settings-language" value={languageChoice} disabled={saving || language === null}
+              onChange={(event) => setLanguageChoice(event.target.value as LanguageSetting)} aria-describedby="settings-language-note">
+              {language === null && <option value="" disabled>{t.common.loading}</option>}
+              <option value="auto">{t.settings.languageAuto(LANGUAGE_NAMES[language?.system ?? "ja"])}</option>
+              <option value="ja" lang="ja">{LANGUAGE_NAMES.ja}</option>
+              <option value="en" lang="en">{LANGUAGE_NAMES.en}</option>
+            </select>
+          </div>
+        </section>
+
+        <section className="settings-section" aria-labelledby="settings-security">
+          <h3 className="settings-section-title" id="settings-security">{t.settings.security}</h3>
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <label className="settings-row-label" htmlFor="settings-auto-lock">{t.settings.autoLock}</label>
+              <span className="settings-row-note" id="settings-auto-lock-note">{t.settings.autoLockNote}</span>
             </span>
             <select className="settings-select" id="settings-auto-lock" value={choice} disabled={saving} onChange={(event) => setChoice(event.target.value)}
               aria-describedby="settings-auto-lock-note">
-              {choice === "" && <option value="" disabled>読み込み中…</option>}
-              {AUTO_LOCK_MINUTES.map((minutes) => <option key={minutes} value={minutes}>{autoLockText(minutes)}操作がないとき{minutes === 15 ? "（おすすめ）" : ""}</option>)}
-              <option value={OFF}>無効</option>
+              {choice === "" && <option value="" disabled>{t.common.loading}</option>}
+              {AUTO_LOCK_MINUTES.map((minutes) => <option key={minutes} value={minutes}>{t.settings.afterIdle(minutes, minutes === 15)}</option>)}
+              <option value={OFF}>{t.settings.off}</option>
             </select>
           </div>
           {choice === OFF && <div className="settings-warning" role="alert">
             <WarningIcon />
-            <p><strong>無効にすると、操作しないまま席を離れても保管庫は開いたままになります。</strong>離れるときはロック（Ctrl+L）か、パソコンの画面ロックを使ってください。</p>
+            <p><strong>{t.settings.offWarning}</strong>{t.common.sentenceGap}{t.settings.offWarningNote}</p>
+          </div>}
+          <label className="settings-row">
+            <span className="settings-row-text">
+              <span className="settings-row-label" id="settings-drag-label">{t.settings.dragPassword}</span>
+              <span className="settings-row-note" id="settings-drag-note">{desktop === null && desktopLoadFailed ? t.settings.loadFailed : t.settings.dragPasswordNote}</span>
+            </span>
+            <input className="settings-switch" type="checkbox" role="switch" checked={dragPassword} disabled={busyDesktop}
+              onChange={(event) => setDragPassword(event.target.checked)} aria-labelledby="settings-drag-label" aria-describedby="settings-drag-note" />
+          </label>
+          {dragPassword && desktop !== null && <div className="settings-warning" role="alert">
+            <WarningIcon />
+            <p><strong>{t.settings.dragPasswordWarning}</strong>{t.common.sentenceGap}{t.settings.dragPasswordWarningNote}</p>
           </div>}
         </section>
 
         <section className="settings-section" aria-labelledby="settings-shortcuts">
-          <h3 className="settings-section-title" id="settings-shortcuts">ショートカット</h3>
+          <h3 className="settings-section-title" id="settings-shortcuts">{t.settings.shortcuts}</h3>
           {/* The note is longer than a side column takes, so the key sits under it. */}
           <div className="settings-row settings-row--stacked">
             <span className="settings-row-text">
-              <span className="settings-row-label" id="settings-hotkey-label">呼び出しキー</span>
+              <span className="settings-row-label" id="settings-hotkey-label">{t.settings.hotkey}</span>
               {/* What the key does, then what it never does: the second line is the security boundary. */}
               <span className="settings-row-note" id="settings-hotkey-note">
-                <span className="settings-note-line">ほかのアプリを使っているときにこのキーを押すと、CIPHER VAULTが手前に出て、検索欄にカーソルが移ります。もう一度押すと元のアプリへ戻ります。</span>
-                <span className="settings-note-line">ロック中はロック画面を出すだけで、パスワードなどのコピーや表示はしません。</span>
+                <span className="settings-note-line">{t.settings.hotkeyNote}</span>
+                <span className="settings-note-line">{t.settings.hotkeyNoteLocked}</span>
               </span>
             </span>
             <span className="settings-shortcut">
               <button className={`shortcut-recorder ${recording ? "shortcut-recorder--recording" : ""}`} type="button"
                 aria-labelledby="settings-hotkey-label settings-hotkey-value" aria-describedby="settings-hotkey-note" aria-pressed={recording}
-                disabled={saving || hotkey === null} onClick={() => { setRecording(!recording); setKeyProblem(""); }}
+                disabled={saving || hotkey === null} onClick={() => { setRecording(!recording); setKeyProblem(null); }}
                 onKeyDown={record} onBlur={() => setRecording(false)}>
-                <span id="settings-hotkey-value">{hotkey === null ? (loadFailed ? "読み込めませんでした" : "読み込み中…") : recording ? "キーを押してください（Escで中止）" : shortcut ?? "なし"}</span>
+                <span id="settings-hotkey-value">{hotkey === null ? (loadFailed ? t.settings.loadFailed : t.common.loading) : recording ? t.settings.recording : shortcut ?? t.settings.none}</span>
               </button>
-              <button className="btn btn--small" type="button" disabled={saving || hotkey === null || shortcut === null} onClick={() => { setShortcut(null); setKeyProblem(""); }}>なしにする</button>
+              <button className="btn btn--small" type="button" disabled={saving || hotkey === null || shortcut === null} onClick={() => { setShortcut(null); setKeyProblem(null); }}>{t.settings.clear}</button>
             </span>
           </div>
-          {keyProblem && <p className="settings-error" role="alert">{keyProblem}</p>}
+          {keyProblem && <p className="settings-error" role="alert">{errorText({ code: keyProblem }, "")}</p>}
           {hotkey && hotkey.shortcut && !hotkey.registered && shortcut === hotkey.shortcut && <div className="settings-warning" role="alert">
             <WarningIcon />
-            <p>{hotkey.error ?? "呼び出しキーを登録できませんでした"}。別のキーを選んでください。</p>
+            <p>{t.settings.hotkeyRefused(errorText({ code: hotkey.error }, t.settings.hotkeyFailed))}</p>
           </div>}
           <label className="settings-row">
             <span className="settings-row-text">
-              <span className="settings-row-label" id="settings-compact-label">呼び出したときはコンパクト表示で開く</span>
+              <span className="settings-row-label" id="settings-compact-label">{t.settings.summonCompact}</span>
             </span>
             <input className="settings-switch" type="checkbox" role="switch" checked={summonCompact} disabled={saving || hotkey === null}
               onChange={(event) => setSummonCompact(event.target.checked)} aria-labelledby="settings-compact-label" />
@@ -200,13 +247,12 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
         </section>
 
         <section className="settings-section" aria-labelledby="settings-window">
-          <h3 className="settings-section-title" id="settings-window">ウィンドウと起動</h3>
+          <h3 className="settings-section-title" id="settings-window">{t.settings.window}</h3>
           <label className="settings-row">
             <span className="settings-row-text">
-              <span className="settings-row-label" id="settings-tray-label">ウィンドウを閉じるときはタスクトレイに格納する</span>
+              <span className="settings-row-label" id="settings-tray-label">{t.settings.tray}</span>
               <span className="settings-row-note" id="settings-tray-note">
-                {desktop === null && desktopLoadFailed ? "読み込めませんでした" :
-                  "格納中も自動ロックは働きます。完全に終了するには、タスクトレイのアイコンを右クリックするか、「ツール」メニューを開いて、「アプリを終了」を選びます。"}
+                {desktop === null && desktopLoadFailed ? t.settings.loadFailed : t.settings.trayNote}
               </span>
             </span>
             <input className="settings-switch" type="checkbox" role="switch" checked={closeToTray} disabled={busyDesktop}
@@ -214,18 +260,17 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
           </label>
           <label className="settings-row">
             <span className="settings-row-text">
-              <span className="settings-row-label" id="settings-notice-label">格納したことを通知する</span>
-              <span className="settings-row-note" id="settings-notice-note">起動してから最初に格納したときだけ通知します。</span>
+              <span className="settings-row-label" id="settings-notice-label">{t.settings.notice}</span>
+              <span className="settings-row-note" id="settings-notice-note">{t.settings.noticeNote}</span>
             </span>
             <input className="settings-switch" type="checkbox" role="switch" checked={trayNotice} disabled={busyDesktop || !closeToTray}
               onChange={(event) => setTrayNotice(event.target.checked)} aria-labelledby="settings-notice-label" aria-describedby="settings-notice-note" />
           </label>
           <label className="settings-row">
             <span className="settings-row-text">
-              <span className="settings-row-label" id="settings-autostart-label">Windowsへのサインイン時に起動する</span>
+              <span className="settings-row-label" id="settings-autostart-label">{t.settings.autostart}</span>
               <span className="settings-row-note" id="settings-autostart-note">
-                {desktop && !desktop.autostart.available ? "試験用のデータフォルダを使っているため、サインイン時の起動は設定できません。" :
-                  "サインイン時は保管庫をロックしたままタスクトレイで起動し、ウィンドウは開きません。"}
+                {desktop && !desktop.autostart.available ? t.settings.autostartUnavailable : t.settings.autostartNote}
               </span>
             </span>
             <input className="settings-switch" type="checkbox" role="switch" checked={autostart} disabled={saving || desktop === null || !desktop.autostart.available}
@@ -233,16 +278,16 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, onDesk
           </label>
           {desktop?.autostart.blocked && autostart && <div className="settings-warning" role="alert">
             <WarningIcon />
-            <p>Windowsの設定（スタートアップアプリ）で無効になっているため、サインインしても起動しません。</p>
+            <p>{t.settings.autostartBlocked}</p>
           </div>}
         </section>
         {error && <p className="settings-error" role="alert">{error}</p>}
       </div>
       <footer className="dialog-footer dialog-footer--split settings-footer">
-        <span className="dialog-footer-meta">{changed && !saving ? "保存していない変更があります" : ""}</span>
+        <span className="dialog-footer-meta">{changed && !saving ? t.settings.unsaved : ""}</span>
         <span className="dialog-actions">
-          <button className="btn" type="button" disabled={saving} onClick={() => dialogRef.current?.close()}>キャンセル</button>
-          <button className="btn btn--primary" type="submit" disabled={saving || recording || !changed}>{saving ? "保存しています…" : "保存"}</button>
+          <button className="btn" type="button" disabled={saving} onClick={() => dialogRef.current?.close()}>{t.common.cancel}</button>
+          <button className="btn btn--primary" type="submit" disabled={saving || recording || !changed}>{saving ? t.settings.saving : t.common.save}</button>
         </span>
       </footer>
     </form>

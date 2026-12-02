@@ -379,7 +379,8 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .type-tabs-row { height: 48px; margin-bottom: 4px; display: flex; align-items: center; }
 /* The third column holds two 32px buttons, the copy button always at the right edge. */
 .editor-field, .entry-view-field {
-  display: grid; grid-template-columns: 96px minmax(0, 1fr) 72px; align-items: center;
+  --field-label: 96px; --field-actions: 72px;
+  display: grid; grid-template-columns: var(--field-label) minmax(0, 1fr) var(--field-actions); align-items: center;
   min-height: 44px; border-bottom: 1px solid var(--border-subtle);
 }
 .editor-field .form-label, .entry-view-field dt { font-size: 12px; color: var(--text-dim); }
@@ -392,6 +393,8 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .editor-field:focus-within .form-required { color: inherit; opacity: .8; }
 .field-actions { display: flex; justify-content: flex-end; gap: 4px; }
 .field-actions .icon-btn:focus-visible { outline-offset: -2px; }
+/* The column is 72px wide, which is just enough for "Generate" with less padding. */
+.field-actions .btn--small { min-width: 52px; padding: 0 6px; }
 .entry-view-field dd { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--text); }
 /* Group, tags and notes: set apart by space and kept a step quieter than the values used to sign in. */
 .entry-view-meta { margin-top: 16px; }
@@ -410,11 +413,11 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .editor-more .text-btn:hover:not(:disabled) { color: var(--accent); }
 .editor-more .text-btn { justify-self: start; grid-column: 2; }
 /* Financial labels are longer than the other kinds; extra-secret names keep their values on the same line. */
-.entry-editor--financial .editor-field, .entry-editor--financial .entry-view-field { grid-template-columns: 136px minmax(0, 1fr) 72px; }
+.entry-editor--financial .editor-field, .entry-editor--financial .entry-view-field { --field-label: 136px; }
 .entry-editor--financial .editor-more { grid-template-columns: 136px minmax(0, 1fr); }
 .entry-editor--financial .entry-view-field dt { padding-right: 8px; }
 .editor-extra-secret > input { width: calc(100% - 8px); }
-.secret-value { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.secret-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
 .summary-value--password { letter-spacing: .14em; }
 .password-input-wrap { position: relative; min-width: 0; }
 .password-input-wrap .form-input { padding-right: 40px; font-family: var(--font-mono); }
@@ -424,6 +427,16 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .secret-value .password-visibility-wrap { position: relative; }
 .copy-btn--copied { color: var(--success); }
 .field-actions:has(.drag-handle) { gap: 2px; }
+/* A password that can be dragged has a third control, and a longer value must not run under it. */
+.entry-editor:has(.drag-handle) .entry-view-field:is(:not(:has(.drag-handle)), :has(.secret-value)) { --field-actions: 88px; }
+/* The copy buttons stay in one column: a row without a handle leaves its room free. */
+.entry-editor:has(.drag-handle) .field-actions { gap: 2px; }
+.entry-editor:has(.drag-handle) .entry-view-field:not(:has(.drag-handle)) .field-actions { padding-right: 22px; }
+/* While Windows drags the password, its row is marked and says so. The value stays masked. */
+.entry-view-field--dragging { margin: 0 -8px; padding: 0 8px; background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.entry-view-field--dragging .drag-handle { color: var(--accent); cursor: grabbing; }
+.drag-status { color: var(--accent); font: 12px var(--font-ui); letter-spacing: 0; white-space: nowrap; }
+.drag-status:empty { display: none; }
 .drag-handle { width: 20px; height: 32px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; border-radius: var(--radius); color: var(--text-faint); cursor: grab; }
 .drag-handle:hover { color: var(--text-dim); background: var(--hover); }
 .drag-handle:active { cursor: grabbing; }
@@ -815,8 +828,8 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .compact-detail-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; line-height: 1.35; }
 .compact-detail > .empty-state-text { padding: 16px 12px; }
 .entry-editor--compact .editor-scroll { padding: 4px 12px 16px; }
-.entry-editor--compact .entry-view-field { grid-template-columns: 84px minmax(0, 1fr) 72px; }
-.entry-editor--compact.entry-editor--financial .entry-view-field { grid-template-columns: 112px minmax(0, 1fr) 72px; }
+.entry-editor--compact .entry-view-field { --field-label: 84px; }
+.entry-editor--compact.entry-editor--financial .entry-view-field { --field-label: 112px; }
 .compact-view .toast-region { left: 12px; right: 12px; bottom: 12px; justify-items: stretch; }
 .compact-view .toast { max-width: none; }
 
@@ -923,7 +936,9 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 @media (max-width: 760px) {
   .inspector-header, .editor-actions { padding: 0 16px; }
   .editor-scroll { padding: 8px 16px 24px; }
-  .editor-field, .entry-view-field { grid-template-columns: 88px minmax(0, 1fr) 72px; }
+  .editor-field, .entry-view-field { --field-label: 88px; }
+  /* A long kind and the date take two lines here instead of running under the buttons. */
+  .inspector-meta { white-space: normal; line-height: 1.3; }
   /* Too narrow for a name and its mark on one line: every required field puts 必須 under its name. */
   .editor-field .form-label:has(.form-required) { flex-direction: column; align-items: flex-start; row-gap: 0; }
   .editor-more { grid-template-columns: 88px minmax(0, 1fr); }

@@ -1,5 +1,5 @@
 //! Input checks, following apps/api/src/lib/input-validation.ts, vault-entry-validation.ts and the
-//! entry check in crypto/v2-format.ts. The messages and statuses are the app's own, and the parity
+//! entry check in crypto/v2-format.ts. The statuses are the app's own, and the parity
 //! test feeds the same inputs to both. A stored entry the app rejects would stop it from unlocking
 //! the whole vault, so stored entries are checked as strictly as the app checks them.
 //!
@@ -7,7 +7,7 @@
 //! have nothing to catch here: such values cannot be expressed, and the screen refuses lone
 //! surrogates before sending.
 
-use crate::error::{Result, VaultError};
+use crate::error::{ErrorKind, Field, Result, VaultError};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
@@ -30,16 +30,15 @@ const TAG_BYTES: usize = 256;
 const EXTRA_SECRETS: usize = 8;
 const EXTRA_LABEL_BYTES: usize = 256;
 const MIN_MASTER_PASSWORD_LENGTH: usize = 12;
+// These names are data rules used to validate stored vaults.
 pub const UNGROUPED_GROUP_NAME: &str = "グループなし";
 const FIXED_FINANCIAL_LABELS: [&str; 4] = ["ログインID", "ログインパスワード", "取引パスワード", "URL"];
 const COMMON_FIELDS: [&str; 5] = ["serviceName", "notes", "url", "tags", "group"];
 const LOGIN_FIELDS: [&str; 7] = ["serviceName", "loginId", "password", "notes", "url", "tags", "group"];
 const FINANCIAL_FIELDS: [&str; 4] = ["loginId", "loginPassword", "tradingPassword", "extraSecrets"];
-const INVALID_ITEM: &str = "項目の形式が正しくありません";
-pub const INVALID_ENTRY: &str = "エントリの形式が正しくありません";
 
 fn invalid<T>() -> Result<T> {
-    Err(VaultError::bad_request(INVALID_ITEM))
+    Err(VaultError::bad_request(ErrorKind::ItemInvalid))
 }
 
 /// String.prototype.trim. Rust's trim differs: it keeps U+FEFF and removes U+0085.
@@ -54,36 +53,36 @@ pub fn js_length(text: &str) -> usize {
 
 /// parseRecord: an object whose keys are all among `fields`. `None` is a missing argument.
 fn record<'a>(value: Option<&'a Value>, fields: &[&str]) -> Result<&'a Map<String, Value>> {
-    let object = value.and_then(Value::as_object).ok_or_else(|| VaultError::bad_request("入力はオブジェクトで指定してください"))?;
-    if object.keys().all(|key| fields.contains(&key.as_str())) { Ok(object) } else { Err(VaultError::bad_request("未対応の入力項目があります")) }
+    let object = value.and_then(Value::as_object).ok_or_else(|| VaultError::bad_request(ErrorKind::InputNotObject))?;
+    if object.keys().all(|key| fields.contains(&key.as_str())) { Ok(object) } else { Err(VaultError::bad_request(ErrorKind::UnsupportedInputFields)) }
 }
 
-fn text<'a>(value: Option<&'a Value>, label: &str, max_bytes: usize) -> Result<&'a str> {
-    let text = value.and_then(Value::as_str).ok_or_else(|| VaultError::bad_request(format!("{label}は文字列で指定してください")))?;
+fn text(value: Option<&Value>, field: Field, max_bytes: usize) -> Result<&str> {
+    let text = value.and_then(Value::as_str).ok_or_else(|| VaultError::bad_request(ErrorKind::NotText { field }))?;
     // UTF-8 is never shorter than UTF-16, so the byte count covers the app's length check too.
     if text.len() > max_bytes {
-        return Err(VaultError::too_large(format!("{label}の容量が上限を超えています（{max_bytes} byteまで）")));
+        return Err(VaultError::too_large(ErrorKind::TextTooLong { field, max_bytes }));
     }
     Ok(text)
 }
 
 /// parseClipboardText: the text the screen asks the desktop to copy.
 pub fn parse_clipboard_text(value: Option<&Value>) -> Result<&str> {
-    text(value, "コピーする内容", 1024 * 1024)
+    text(value, Field::ClipboardText, 1024 * 1024)
 }
 
 /// `input.field ?? ""`
-fn optional_text<'a>(value: Option<&'a Value>, label: &str, max_bytes: usize) -> Result<&'a str> {
+fn optional_text(value: Option<&Value>, field: Field, max_bytes: usize) -> Result<&str> {
     match value {
         None | Some(Value::Null) => Ok(""),
-        some => text(some, label, max_bytes),
+        some => text(some, field, max_bytes),
     }
 }
 
 /// serde_json and JSON.stringify escape the same characters, so the sizes agree.
 fn json_size(value: &Value, max_bytes: usize) -> Result<()> {
-    let size = serde_json::to_string(value).map_err(|_| VaultError::bad_request(INVALID_ITEM))?.len();
-    if size > max_bytes { Err(VaultError::too_large("リクエストの容量が上限を超えています")) } else { Ok(()) }
+    let size = serde_json::to_string(value).map_err(|_| VaultError::bad_request(ErrorKind::ItemInvalid))?.len();
+    if size > max_bytes { Err(VaultError::too_large(ErrorKind::RequestTooLarge)) } else { Ok(()) }
 }
 
 fn trimmed_or_null(value: &str) -> Value {
@@ -101,9 +100,9 @@ fn empty_to_null(value: String) -> Value {
 /// parseMasterPassword. An existing password is never trimmed or normalized.
 pub fn parse_master_password(value: Option<&Value>, setup: bool) -> Result<String> {
     let input = record(value, &["masterPassword"])?;
-    let password = text(input.get("masterPassword"), "マスターパスワード", MASTER_PASSWORD_BYTES)?;
+    let password = text(input.get("masterPassword"), Field::MasterPassword, MASTER_PASSWORD_BYTES)?;
     if setup && js_length(password) < MIN_MASTER_PASSWORD_LENGTH {
-        return Err(VaultError::bad_request("マスターパスワードは12文字以上で入力してください"));
+        return Err(VaultError::bad_request(ErrorKind::MasterPasswordTooShort));
     }
     json_size(&json!({ "masterPassword": password }), REQUEST_BYTES)?;
     Ok(password.to_string())
@@ -113,50 +112,50 @@ pub fn parse_master_password(value: Option<&Value>, setup: bool) -> Result<Strin
 pub fn parse_backup_payload(value: Option<&Value>, restore: bool) -> Result<(String, Option<String>)> {
     let input = record(value, if restore { &["passphrase", "content"] } else { &["passphrase"] })?;
     if !input.get("passphrase").and_then(Value::as_str).is_some_and(|text| (12..=1024).contains(&js_length(text))) {
-        return Err(VaultError::bad_request("バックアップ用パスフレーズは12〜1024文字で入力してください"));
+        return Err(VaultError::bad_request(ErrorKind::BackupPassphraseLengthInvalid));
     }
-    let passphrase = text(input.get("passphrase"), "バックアップ用パスフレーズ", BACKUP_PASSPHRASE_BYTES)?.to_string();
+    let passphrase = text(input.get("passphrase"), Field::BackupPassphrase, BACKUP_PASSPHRASE_BYTES)?.to_string();
     if !restore {
         return Ok((passphrase, None));
     }
-    let content = text(input.get("content"), "バックアップファイル", BACKUP_FILE_BYTES)?;
+    let content = text(input.get("content"), Field::BackupFile, BACKUP_FILE_BYTES)?;
     json_size(&json!({ "passphrase": passphrase, "content": content }), RESTORE_REQUEST_BYTES)?;
     Ok((passphrase, Some(content.to_string())))
 }
 
 pub fn parse_reset_payload(value: Option<&Value>) -> Result<()> {
     let input = record(value, &["confirmation"])?;
-    if input.get("confirmation").and_then(Value::as_str) == Some("RESET_ALL_DATA") { Ok(()) } else { Err(VaultError::bad_request("保管庫のリセット確認が必要です")) }
+    if input.get("confirmation").and_then(Value::as_str) == Some("RESET_ALL_DATA") { Ok(()) } else { Err(VaultError::bad_request(ErrorKind::ResetConfirmationRequired)) }
 }
 
 /// parseEntryPayload in write mode, then the normalization the services apply before saving:
 /// the names and URL are trimmed, an empty group becomes null and the password is kept exactly.
 pub fn parse_login(value: Option<&Value>) -> Result<Value> {
     let input = record(value, &LOGIN_FIELDS)?;
-    let service_name = text(input.get("serviceName"), "サービス名", SERVICE_NAME_BYTES)?;
-    let login_id = text(input.get("loginId"), "ログインID", LOGIN_ID_BYTES)?;
-    let password = text(input.get("password"), "パスワード", PASSWORD_BYTES)?;
+    let service_name = text(input.get("serviceName"), Field::ServiceName, SERVICE_NAME_BYTES)?;
+    let login_id = text(input.get("loginId"), Field::LoginId, LOGIN_ID_BYTES)?;
+    let password = text(input.get("password"), Field::Password, PASSWORD_BYTES)?;
     if js_trim(service_name).is_empty() {
-        return Err(VaultError::bad_request("サービス名は必須です"));
+        return Err(VaultError::bad_request(ErrorKind::ServiceNameRequired));
     }
     if js_trim(login_id).is_empty() {
-        return Err(VaultError::bad_request("ログインIDは必須です"));
+        return Err(VaultError::bad_request(ErrorKind::LoginIdRequired));
     }
     if password.is_empty() {
-        return Err(VaultError::bad_request("パスワードは必須です"));
+        return Err(VaultError::bad_request(ErrorKind::PasswordRequired));
     }
-    let notes = optional_text(input.get("notes"), "メモ", NOTES_BYTES)?;
-    let url = optional_text(input.get("url"), "URL", URL_BYTES)?;
-    let group = optional_text(input.get("group"), "グループ", GROUP_BYTES)?;
+    let notes = optional_text(input.get("notes"), Field::Notes, NOTES_BYTES)?;
+    let url = optional_text(input.get("url"), Field::Url, URL_BYTES)?;
+    let group = optional_text(input.get("group"), Field::Group, GROUP_BYTES)?;
     let raw_tags = match input.get("tags") {
         None | Some(Value::Null) => &[][..],
         Some(Value::Array(items)) => items.as_slice(),
-        Some(_) => return Err(VaultError::bad_request("タグは文字列の配列で指定してください")),
+        Some(_) => return Err(VaultError::bad_request(ErrorKind::TagsNotArray)),
     };
     if raw_tags.len() > TAGS {
-        return Err(VaultError::too_large("タグは100件まで指定できます"));
+        return Err(VaultError::too_large(ErrorKind::TagLimit));
     }
-    let tags = raw_tags.iter().map(|tag| text(Some(tag), "タグ", TAG_BYTES)).collect::<Result<Vec<_>>>()?;
+    let tags = raw_tags.iter().map(|tag| text(Some(tag), Field::Tag, TAG_BYTES)).collect::<Result<Vec<_>>>()?;
     json_size(&json!({ "serviceName": service_name, "loginId": login_id, "password": password, "notes": notes, "url": url, "group": group, "tags": tags }), REQUEST_BYTES)?;
     Ok(json!({ "serviceName": js_trim(service_name), "loginId": js_trim(login_id), "password": password, "notes": notes,
         "url": js_trim(url), "tags": tags, "group": trimmed_or_null(group) }))
@@ -205,19 +204,19 @@ impl Common<'_> {
 /// Stored entries come from the app itself or a backup, so the per-field write limits do not apply.
 fn common(input: &Map<String, Value>, stored: bool) -> Result<Common<'_>> {
     let limit = |bytes: usize| if stored { BACKUP_PLAINTEXT_BYTES } else { bytes };
-    let service_name = text(input.get("serviceName"), "名前", limit(SERVICE_NAME_BYTES))?;
+    let service_name = text(input.get("serviceName"), Field::Name, limit(SERVICE_NAME_BYTES))?;
     if js_trim(service_name).is_empty() {
         return invalid();
     }
-    let notes = optional_text(input.get("notes"), "メモ", limit(NOTES_BYTES))?;
-    let url = optional_text(input.get("url"), "URL", limit(URL_BYTES))?;
-    let group = optional_text(input.get("group"), "グループ", limit(GROUP_BYTES))?;
+    let notes = optional_text(input.get("notes"), Field::Notes, limit(NOTES_BYTES))?;
+    let url = optional_text(input.get("url"), Field::Url, limit(URL_BYTES))?;
+    let group = optional_text(input.get("group"), Field::Group, limit(GROUP_BYTES))?;
     let raw_tags = match input.get("tags") {
         None | Some(Value::Null) => &[][..],
         Some(Value::Array(items)) if items.len() <= TAGS => items.as_slice(),
         Some(_) => return invalid(),
     };
-    let tags = raw_tags.iter().map(|tag| text(Some(tag), "タグ", limit(TAG_BYTES))).collect::<Result<Vec<_>>>()?;
+    let tags = raw_tags.iter().map(|tag| text(Some(tag), Field::Tag, limit(TAG_BYTES))).collect::<Result<Vec<_>>>()?;
     Ok(Common { service_name, notes, url, group, tags })
 }
 
@@ -231,13 +230,13 @@ fn extra_secrets(input: Option<&Value>) -> Result<Value> {
     let mut result = Vec::with_capacity(raw.len());
     for item in raw {
         let item = record(Some(item), &["label", "value"])?;
-        let label = js_trim(text(item.get("label"), "追加の秘密の名前", EXTRA_LABEL_BYTES)?);
-        let value = text(item.get("value"), "追加の秘密", PASSWORD_BYTES)?;
+        let label = js_trim(text(item.get("label"), Field::ExtraSecretLabel, EXTRA_LABEL_BYTES)?);
+        let value = text(item.get("value"), Field::ExtraSecretValue, PASSWORD_BYTES)?;
         if label.is_empty() || value.is_empty() {
             return invalid();
         }
         if labels.contains(&label) {
-            return Err(VaultError::bad_request(format!("「{label}」は名前に使えないか、すでに使われています")));
+            return Err(VaultError::bad_request(ErrorKind::NameUnavailable { label: label.to_string() }));
         }
         labels.push(label);
         result.push(json!({ "label": label, "value": value }));
@@ -283,38 +282,38 @@ fn parse_vault_entry_as(input: Option<&Value>, stored: bool) -> Result<Value> {
     let (raw, normalized) = match kind {
         "financial" => {
             let financial = record(detail, &FINANCIAL_FIELDS)?;
-            let login_id = text(financial.get("loginId"), "ログインID", LOGIN_ID_BYTES)?;
-            let login_password = text(financial.get("loginPassword"), "ログインパスワード", PASSWORD_BYTES)?;
+            let login_id = text(financial.get("loginId"), Field::LoginId, LOGIN_ID_BYTES)?;
+            let login_password = text(financial.get("loginPassword"), Field::LoginPassword, PASSWORD_BYTES)?;
             if js_trim(login_id).is_empty() || login_password.is_empty() {
                 return invalid(); // The exact credentials are kept, never trimmed.
             }
-            let trading_password = optional_text(financial.get("tradingPassword"), "取引パスワード", PASSWORD_BYTES)?;
+            let trading_password = optional_text(financial.get("tradingPassword"), Field::TradingPassword, PASSWORD_BYTES)?;
             let extras = extra_secrets(financial.get("extraSecrets"))?;
             let normalized = json!({ "loginId": js_trim(login_id), "loginPassword": login_password, "tradingPassword": trading_password, "extraSecrets": extras });
             (json!({ "loginId": login_id, "loginPassword": login_password, "tradingPassword": trading_password, "extraSecrets": extras }), normalized)
         }
         "apiKey" => {
             let api_key = record(detail, &["key", "keyId", "expiresOn"])?;
-            let key = text(api_key.get("key"), "キー／トークン", PASSWORD_BYTES)?;
+            let key = text(api_key.get("key"), Field::ApiKey, PASSWORD_BYTES)?;
             if key.is_empty() {
                 return invalid();
             }
-            let key_id = optional_text(api_key.get("keyId"), "キーID", LOGIN_ID_BYTES)?;
+            let key_id = optional_text(api_key.get("keyId"), Field::KeyId, LOGIN_ID_BYTES)?;
             let expires_on = date(api_key.get("expiresOn"), false)?;
             (json!({ "key": key, "keyId": key_id, "expiresOn": expires_on }), json!({ "key": key, "keyId": key_id, "expiresOn": empty_to_null(expires_on) }))
         }
         _ => {
             let card = record(detail, &["number", "cardholder", "expiryMonth", "securityCode"])?;
-            let number: String = text(card.get("number"), "カード番号", 64)?.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
+            let number: String = text(card.get("number"), Field::CardNumber, 64)?.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
             if !(12..=19).contains(&number.len()) || !number.bytes().all(|byte| byte.is_ascii_digit()) {
                 return invalid();
             }
-            let security_code = optional_text(card.get("securityCode"), "セキュリティコード", 4)?;
+            let security_code = optional_text(card.get("securityCode"), Field::SecurityCode, 4)?;
             let code_is_valid = (3..=4).contains(&security_code.len()) && security_code.bytes().all(|byte| byte.is_ascii_digit());
             if !security_code.is_empty() && !code_is_valid {
                 return invalid();
             }
-            let cardholder = optional_text(card.get("cardholder"), "名義", 1024)?;
+            let cardholder = optional_text(card.get("cardholder"), Field::Cardholder, 1024)?;
             let expiry_month = date(card.get("expiryMonth"), true)?;
             (json!({ "number": number, "cardholder": cardholder, "expiryMonth": expiry_month, "securityCode": security_code }),
              json!({ "number": number, "cardholder": cardholder, "expiryMonth": empty_to_null(expiry_month), "securityCode": security_code }))
@@ -333,14 +332,14 @@ pub fn require_legacy_item(input: Option<&Value>) -> Result<()> {
     match input.and_then(Value::as_object).and_then(|object| object.get("type")) {
         None => Ok(()),
         Some(Value::String(kind)) if kind == "login" => Ok(()),
-        Some(_) => Err(VaultError::conflict("APIキー・カード・銀行/証券の保存には新しい形式への移行が必要です。保管庫の管理から移行してください")),
+        Some(_) => Err(VaultError::conflict(ErrorKind::LegacyEntryTypeUnsupported)),
     }
 }
 
 pub fn parse_entry_id(value: Option<&Value>) -> Result<String> {
-    let id = text(value, "エントリID", ID_BYTES)?;
+    let id = text(value, Field::EntryId, ID_BYTES)?;
     if id.is_empty() || id.contains('\0') {
-        return Err(VaultError::bad_request("エントリIDの形式が正しくありません"));
+        return Err(VaultError::bad_request(ErrorKind::EntryIdInvalid));
     }
     Ok(id.to_string())
 }
@@ -348,12 +347,12 @@ pub fn parse_entry_id(value: Option<&Value>) -> Result<String> {
 /// parseEntriesGroupPayload. Repeated ids count once, in the order first given.
 pub fn parse_group_payload(value: Option<&Value>) -> Result<(Vec<String>, Option<String>)> {
     let input = record(value, &["ids", "group"])?;
-    let raw_ids = input.get("ids").and_then(Value::as_array).ok_or_else(|| VaultError::bad_request("対象の項目は配列で指定してください"))?;
+    let raw_ids = input.get("ids").and_then(Value::as_array).ok_or_else(|| VaultError::bad_request(ErrorKind::EntrySelectionNotArray))?;
     if raw_ids.is_empty() {
-        return Err(VaultError::bad_request("対象の項目を1件以上選んでください"));
+        return Err(VaultError::bad_request(ErrorKind::EntrySelectionRequired));
     }
     if raw_ids.len() > MAX_ENTRIES {
-        return Err(VaultError::too_large("対象の項目は10000件まで指定できます"));
+        return Err(VaultError::too_large(ErrorKind::EntrySelectionLimit));
     }
     let mut ids: Vec<String> = Vec::with_capacity(raw_ids.len());
     let mut seen = std::collections::HashSet::new();
@@ -366,12 +365,12 @@ pub fn parse_group_payload(value: Option<&Value>) -> Result<(Vec<String>, Option
     if input.get("group") == Some(&Value::Null) {
         return Ok((ids, None));
     }
-    let group = js_trim(text(input.get("group"), "グループ", GROUP_BYTES)?);
+    let group = js_trim(text(input.get("group"), Field::Group, GROUP_BYTES)?);
     if group.is_empty() {
-        return Err(VaultError::bad_request("グループ名を入力してください"));
+        return Err(VaultError::bad_request(ErrorKind::GroupNameRequired));
     }
     if group == UNGROUPED_GROUP_NAME {
-        return Err(VaultError::bad_request(format!("「{UNGROUPED_GROUP_NAME}」はグループ名に使えません")));
+        return Err(VaultError::bad_request(ErrorKind::GroupNameReserved { name: UNGROUPED_GROUP_NAME }));
     }
     Ok((ids, Some(group.to_string())))
 }
@@ -397,11 +396,11 @@ pub(crate) const ENTRY_METADATA_FIELDS: [&str; 3] = ["icon", "favorite", "lastUs
 
 /// validateEntryPlaintext: every entry is checked when it is read, and before it is sealed.
 pub fn validate_stored_entry(entry: &Value, expected_id: &str) -> Result<()> {
-    let invalid = || VaultError::bad_request(INVALID_ENTRY);
+    let invalid = || VaultError::bad_request(ErrorKind::EntryInvalid);
     let without_metadata;
     let entry = if ENTRY_METADATA_FIELDS.iter().any(|field| entry.get(*field).is_some()) {
         if let Some(icon) = entry.get("icon") {
-            crate::icons::parse_icon(icon).map_err(|_| VaultError::bad_request(INVALID_ENTRY))?;
+            crate::icons::parse_icon(icon).map_err(|_| VaultError::bad_request(ErrorKind::EntryInvalid))?;
         }
         if entry.get("favorite").is_some_and(|favorite| favorite.as_bool() != Some(true))
             || entry.get("lastUsedAt").is_some_and(|date| canonical_date(Some(date)).is_none())
@@ -510,9 +509,9 @@ mod tests {
         json!({ "serviceName": " 合成 ", "loginId": " id ", "password": " keep " })
     }
 
-    fn error(result: Result<Value>) -> (u16, String) {
+    fn error(result: Result<Value>) -> (u16, ErrorKind) {
         let error = result.unwrap_err();
-        (error.status, error.message)
+        (error.status, error.kind)
     }
 
     #[test]
@@ -530,24 +529,24 @@ mod tests {
         let mut typed = login();
         typed["type"] = json!("login");
         assert_eq!(parse_vault_entry(Some(&typed)).unwrap(), parsed);
-        assert_eq!(error(parse_login(Some(&typed))), (400, "未対応の入力項目があります".into()), "a legacy vault takes no type");
+        assert_eq!(error(parse_login(Some(&typed))), (400, ErrorKind::UnsupportedInputFields), "a legacy vault takes no type");
     }
 
     #[test]
     fn limits_count_utf8_bytes_and_report_the_app_statuses() {
         let mut input = login();
         input["password"] = json!("あ".repeat(PASSWORD_BYTES / 3 + 1));
-        assert_eq!(error(parse_login(Some(&input))), (413, format!("パスワードの容量が上限を超えています（{PASSWORD_BYTES} byteまで）")));
+        assert_eq!(error(parse_login(Some(&input))), (413, ErrorKind::TextTooLong { field: Field::Password, max_bytes: PASSWORD_BYTES }));
         let mut input = login();
         input["tags"] = json!(vec!["t"; TAGS + 1]);
-        assert_eq!(error(parse_login(Some(&input))), (413, "タグは100件まで指定できます".into()));
+        assert_eq!(error(parse_login(Some(&input))), (413, ErrorKind::TagLimit));
         input["tags"] = json!("t");
-        assert_eq!(error(parse_login(Some(&input))), (400, "タグは文字列の配列で指定してください".into()));
-        assert_eq!(error(parse_login(Some(&json!([])))), (400, "入力はオブジェクトで指定してください".into()));
-        assert_eq!(error(parse_login(None)), (400, "入力はオブジェクトで指定してください".into()));
+        assert_eq!(error(parse_login(Some(&input))), (400, ErrorKind::TagsNotArray));
+        assert_eq!(error(parse_login(Some(&json!([])))), (400, ErrorKind::InputNotObject));
+        assert_eq!(error(parse_login(None)), (400, ErrorKind::InputNotObject));
         let mut input = login();
         input["serviceName"] = json!(" \u{3000}");
-        assert_eq!(error(parse_login(Some(&input))), (400, "サービス名は必須です".into()));
+        assert_eq!(error(parse_login(Some(&input))), (400, ErrorKind::ServiceNameRequired));
     }
 
     #[test]
@@ -556,11 +555,11 @@ mod tests {
         assert_eq!(js_length(&twelve_astral), 12);
         assert_eq!(parse_master_password(Some(&json!({ "masterPassword": twelve_astral })), true).unwrap(), twelve_astral);
         let short = parse_master_password(Some(&json!({ "masterPassword": "あ".repeat(11) })), true).unwrap_err();
-        assert_eq!(short, VaultError::bad_request("マスターパスワードは12文字以上で入力してください"));
+        assert_eq!(short, VaultError::bad_request(ErrorKind::MasterPasswordTooShort));
         assert_eq!(parse_master_password(Some(&json!({ "masterPassword": " x " })), false).unwrap(), " x ");
-        assert_eq!(parse_master_password(Some(&json!({ "masterPassword": "x", "extra": 1 })), false).unwrap_err().message, "未対応の入力項目があります");
+        assert_eq!(parse_master_password(Some(&json!({ "masterPassword": "x", "extra": 1 })), false).unwrap_err().kind, ErrorKind::UnsupportedInputFields);
         let huge = "a".repeat(MASTER_PASSWORD_BYTES);
-        assert_eq!(parse_master_password(Some(&json!({ "masterPassword": huge })), false).unwrap_err(), VaultError::too_large("リクエストの容量が上限を超えています"));
+        assert_eq!(parse_master_password(Some(&json!({ "masterPassword": huge })), false).unwrap_err(), VaultError::too_large(ErrorKind::RequestTooLarge));
     }
 
     #[test]
@@ -635,8 +634,8 @@ mod tests {
         let (ids, group) = parse_group_payload(Some(&json!({ "ids": ["a", "b", "a"], "group": " g " }))).unwrap();
         assert_eq!((ids, group), (vec!["a".to_string(), "b".to_string()], Some("g".to_string())));
         assert_eq!(parse_group_payload(Some(&json!({ "ids": ["a"], "group": null }))).unwrap().1, None);
-        assert_eq!(parse_group_payload(Some(&json!({ "ids": [], "group": "g" }))).unwrap_err().message, "対象の項目を1件以上選んでください");
-        assert_eq!(parse_group_payload(Some(&json!({ "ids": ["a"], "group": UNGROUPED_GROUP_NAME }))).unwrap_err().message, "「グループなし」はグループ名に使えません");
-        assert_eq!(parse_group_payload(Some(&json!({ "ids": [""], "group": "g" }))).unwrap_err().message, "エントリIDの形式が正しくありません");
+        assert_eq!(parse_group_payload(Some(&json!({ "ids": [], "group": "g" }))).unwrap_err().kind, ErrorKind::EntrySelectionRequired);
+        assert_eq!(parse_group_payload(Some(&json!({ "ids": ["a"], "group": UNGROUPED_GROUP_NAME }))).unwrap_err().kind, ErrorKind::GroupNameReserved { name: UNGROUPED_GROUP_NAME });
+        assert_eq!(parse_group_payload(Some(&json!({ "ids": [""], "group": "g" }))).unwrap_err().kind, ErrorKind::EntryIdInvalid);
     }
 }

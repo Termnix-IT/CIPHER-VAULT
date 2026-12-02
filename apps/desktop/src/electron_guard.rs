@@ -10,10 +10,6 @@ pub fn program_name(product_name: &str) -> String {
     format!("{product_name}.exe")
 }
 
-pub fn message(product_name: &str) -> String {
-    format!("Electron版の{product_name}が起動しています。同じ保管庫を同時に開かないよう、Electron版を終了してから起動してください。")
-}
-
 /// Whether a process with the Electron program's name runs in any session this user can see.
 pub fn electron_is_running(product_name: &str) -> bool {
     let wanted = program_name(product_name).to_lowercase();
@@ -46,10 +42,5 @@ mod tests {
         let product = exe.file_stem().unwrap().to_string_lossy().to_uppercase();
         assert!(electron_is_running(&product), "case is ignored, as Windows does");
         assert!(!electron_is_running("CIPHER VAULT Guard Test No Such Program"));
-    }
-
-    #[test]
-    fn the_message_names_the_product() {
-        assert!(message("CIPHER VAULT").contains("Electron版のCIPHER VAULTが起動しています"));
     }
 }

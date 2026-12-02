@@ -6,7 +6,7 @@
 //! this module reads that file and removes it. A missing, damaged or foreign file reads as no icons.
 
 use crate::crypto::{self, CryptoError, Secret};
-use crate::error::{Result, VaultError};
+use crate::error::{ErrorKind, Result, VaultError};
 use crate::files::{bounded_read, present, safe_path};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -56,7 +56,7 @@ fn is_entry_id(value: &str) -> bool {
 
 /// One icon from the screen. Like entries, an icon with an unknown field is refused.
 pub fn parse_icon(value: &Value) -> Result<Value> {
-    let invalid = || VaultError::bad_request("アイコンの形式が正しくありません");
+    let invalid = || VaultError::bad_request(ErrorKind::IconInvalid);
     let object = value.as_object().ok_or_else(invalid)?;
     let text = |field: &str| object.get(field).and_then(Value::as_str);
     let fields: &[&str] = match text("kind") {
@@ -76,7 +76,7 @@ pub fn parse_icon(value: &Value) -> Result<Value> {
         }
         Some(image) => {
             let data = image.strip_prefix(IMAGE_PREFIX).ok_or_else(invalid)?;
-            let too_large = || VaultError::too_large("画像は32KB以内にしてください");
+            let too_large = || VaultError::too_large(ErrorKind::IconImageTooLarge);
             if data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
                 return Err(too_large());
             }
@@ -119,10 +119,10 @@ fn try_read(root: &Path, vault_key: &[u8], scope: &str) -> Option<Map<String, Va
 pub fn write(root: &Path, vault_key: &[u8], scope: &str, icons: &Map<String, Value>) -> Result<()> {
     use std::io::Write;
     use zeroize::Zeroizing;
-    let failed = || VaultError::new(500, "アイコンを保存できませんでした");
+    let failed = || VaultError::new(500, ErrorKind::IconSaveFailed);
     let plain = Zeroizing::new(serde_json::to_vec(icons).map_err(|_| failed())?);
     if plain.len() > MAX_PLAIN_BYTES {
-        return Err(VaultError::too_large("画像のアイコンが多すぎます。いくつかを文字やシンボルに戻してください"));
+        return Err(VaultError::too_large(ErrorKind::TooManyImageIcons));
     }
     let key = key(vault_key, scope).map_err(|_| failed())?;
     let (iv, tag, data) = crypto::seal_with_random_iv(&key, &plain, &aad(scope)).map_err(|_| failed())?;

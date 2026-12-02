@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { VaultEntry, VaultMaintenanceOperation } from "@password-manager/shared/types";
+import type { LanguageSetting, VaultEntry, VaultMaintenanceOperation } from "@password-manager/shared/types";
 import type { DesignMode } from "../lib/design-mode";
 import { windowControls } from "../lib/api";
 import { loginIdOf, primarySecretOf } from "../lib/entry-list";
+import { LANGUAGE_NAMES, t } from "../lib/i18n";
 import { DisplayIcon, EntriesIcon, HelpIcon, LockIcon, MaximizeIcon, MinimizeIcon, RestoreIcon, SidebarIcon, WindowCloseIcon, WrenchIcon } from "./Icons";
 import { AppInfo } from "./AppInfo";
 import { VaultTools } from "./VaultTools";
@@ -42,6 +43,9 @@ type AppMenuProps = {
   onCompactChange: (compact: boolean) => void;
   isAlwaysOnTop: boolean;
   onAlwaysOnTopChange: (onTop: boolean) => void;
+  /** null until the desktop has answered. */
+  languageSetting: LanguageSetting | null;
+  onLanguageChange: (setting: LanguageSetting) => void;
   onOpenSettings: () => void;
   onMaintenance: (operation: VaultMaintenanceOperation) => void;
   /** Whether the close button puts the window in the tray instead of quitting. */
@@ -72,8 +76,8 @@ export function AppMenu(props: AppMenuProps) {
   const toolsDisabled = disabled || props.hasUnsavedChanges || props.isLoading;
   // The same rules as the shortcuts: an entry that is open, not being edited.
   const selectedDisabled = disabled || props.isLoading || props.isFormOpen || props.isEditingEntry;
-  const sidebarLabel = props.isSidebarCollapsed ? "一覧を広げる" : "一覧をアイコンだけにする";
-  const closeLabel = props.closeToTray ? "タスクトレイに格納" : "閉じる";
+  const sidebarLabel = props.isSidebarCollapsed ? t.menu.expandList : t.menu.collapseList;
+  const closeLabel = props.closeToTray ? t.menu.toTray : t.common.close;
 
   useEffect(() => {
     if (!opened) return;
@@ -113,7 +117,7 @@ export function AppMenu(props: AppMenuProps) {
           <button type="button" className={`app-menu-item${item.danger ? " app-menu-item--danger" : ""}`} key={item.label}
             disabled={item.disabled} aria-pressed={item.selected} onClick={() => run(item.action)}>
             {item.selected !== undefined && <span className="app-menu-check" aria-hidden="true">{item.selected ? "✓" : ""}</span>}{item.label}
-            {item.shortcut && <kbd className="app-menu-shortcut" aria-label={`ショートカット ${item.shortcut}`}>{item.shortcut}</kbd>}
+            {item.shortcut && <kbd className="app-menu-shortcut" aria-label={t.menu.shortcut(item.shortcut)}>{item.shortcut}</kbd>}
           </button>)}
       </div>}
     </div>;
@@ -125,7 +129,7 @@ export function AppMenu(props: AppMenuProps) {
       onSelect={props.onSelectEntry} onClose={() => triggerRefs.current.tools?.focus()} renderTrigger={(openTool) => (
         // The empty parts of the bar move the window, and a double click maximizes it (data-tauri-drag-region).
         <div className="app-titlebar" role="banner" data-tauri-drag-region>
-          <div className="app-menu-bar" aria-label="アプリメニュー" ref={barRef} onBlur={(event) => {
+          <div className="app-menu-bar" aria-label={t.menu.bar} ref={barRef} onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setOpened(null);
           }}>
             {props.isUnlocked && <>
@@ -134,59 +138,64 @@ export function AppMenu(props: AppMenuProps) {
                   onClick={() => { setOpened(null); props.onSidebarCollapsedChange(!props.isSidebarCollapsed); }}><SidebarIcon collapsed={props.isSidebarCollapsed} /></button>
                 <span className="app-menu-divider" aria-hidden="true" />
               </>}
-              {group("entries", "項目", <EntriesIcon />, [
-                { label: "新しい項目", shortcut: "Ctrl+N", disabled: disabled || props.isFormOpen || props.isLoading, action: props.onNewEntry },
-                { label: "選択中の項目を編集", disabled: disabled || props.isLoading || props.isFormOpen || props.isEditingEntry || !props.selectedEntry, action: props.onEditEntry },
+              {group("entries", t.menu.items, <EntriesIcon />, [
+                { label: t.common.newItem, shortcut: "Ctrl+N", disabled: disabled || props.isFormOpen || props.isLoading, action: props.onNewEntry },
+                { label: t.menu.editSelected, disabled: disabled || props.isLoading || props.isFormOpen || props.isEditingEntry || !props.selectedEntry, action: props.onEditEntry },
                 "separator",
-                { label: "ログインIDをコピー", shortcut: "Ctrl+B", disabled: selectedDisabled || !selected || !loginIdOf(selected), action: props.onCopyLoginId },
-                { label: `${secret?.label ?? "パスワード"}をコピー`, shortcut: "Ctrl+Shift+C", disabled: selectedDisabled || !secret?.value, action: props.onCopySecret },
-                { label: "URLをブラウザで開く", shortcut: "Ctrl+U", disabled: selectedDisabled || !selected?.url?.trim(), action: props.onOpenUrl },
-                { label: props.selectedFavorite ? "お気に入りから外す" : "お気に入りに追加", disabled: disabled || props.isLoading || !selected, action: props.onToggleFavorite },
+                { label: t.common.copy(t.labels.loginId), shortcut: "Ctrl+B", disabled: selectedDisabled || !selected || !loginIdOf(selected), action: props.onCopyLoginId },
+                { label: t.common.copy(secret?.label ?? t.labels.password), shortcut: "Ctrl+Shift+C", disabled: selectedDisabled || !secret?.value, action: props.onCopySecret },
+                { label: t.common.openUrl, shortcut: "Ctrl+U", disabled: selectedDisabled || !selected?.url?.trim(), action: props.onOpenUrl },
+                { label: props.selectedFavorite ? t.common.removeFavorite : t.common.addFavorite, disabled: disabled || props.isLoading || !selected, action: props.onToggleFavorite },
                 "separator",
-                { label: "一覧を更新", disabled: disabled || props.isLoading, action: props.onRefresh }
+                { label: t.menu.refresh, disabled: disabled || props.isLoading, action: props.onRefresh }
               ])}
             </>}
-            {group("view", "表示", <DisplayIcon />, [
+            {group("view", t.menu.view, <DisplayIcon />, [
               ...(props.isUnlocked && !props.isCompact ? [
-                { label: "すべて", disabled, selected: !props.isGroupedView, action: () => props.onGroupedViewChange(false) },
-                { label: "グループ別", disabled, selected: props.isGroupedView, action: () => props.onGroupedViewChange(true) },
+                { label: t.menu.all, disabled, selected: !props.isGroupedView, action: () => props.onGroupedViewChange(false) },
+                { label: t.menu.grouped, disabled, selected: props.isGroupedView, action: () => props.onGroupedViewChange(true) },
                 "separator" as const,
-                { label: "一覧をアイコンだけで表示", selected: props.isSidebarCollapsed, action: () => props.onSidebarCollapsedChange(!props.isSidebarCollapsed) },
+                { label: t.menu.iconsOnly, selected: props.isSidebarCollapsed, action: () => props.onSidebarCollapsedChange(!props.isSidebarCollapsed) },
                 "separator" as const
               ] : []),
               // The window's layout is not vault data either, so it can change while locked.
-              { label: "コンパクト表示", shortcut: "Ctrl+Shift+M", selected: props.isCompact, action: () => props.onCompactChange(!props.isCompact) },
-              { label: "常に手前に表示", selected: props.isAlwaysOnTop, action: () => props.onAlwaysOnTopChange(!props.isAlwaysOnTop) },
+              { label: t.menu.compact, shortcut: "Ctrl+Shift+M", selected: props.isCompact, action: () => props.onCompactChange(!props.isCompact) },
+              { label: t.menu.onTop, selected: props.isAlwaysOnTop, action: () => props.onAlwaysOnTopChange(!props.isAlwaysOnTop) },
               "separator",
               // The design is not vault data, so it stays available on the lock screen.
-              { label: "シンプルデザイン", selected: props.designMode === "simple", action: () => props.onDesignModeChange("simple") },
-              { label: "ルミナスデザイン", selected: props.designMode === "luminous", action: () => props.onDesignModeChange("luminous") }
+              { label: t.menu.simple, selected: props.designMode === "simple", action: () => props.onDesignModeChange("simple") },
+              { label: t.menu.luminous, selected: props.designMode === "luminous", action: () => props.onDesignModeChange("luminous") },
+              // Nor is the language: whoever cannot read the lock screen can change it there.
+              ...(props.languageSetting === null ? [] : ["separator" as const,
+                { label: t.settings.languageMenuAuto, selected: props.languageSetting === "auto", action: () => props.onLanguageChange("auto") },
+                { label: LANGUAGE_NAMES.ja, selected: props.languageSetting === "ja", action: () => props.onLanguageChange("ja") },
+                { label: LANGUAGE_NAMES.en, selected: props.languageSetting === "en", action: () => props.onLanguageChange("en") }])
             ])}
-            {props.isUnlocked && group("tools", "ツール", <WrenchIcon />, [
-              { label: "設定…", disabled: toolsDisabled, action: props.onOpenSettings },
+            {props.isUnlocked && group("tools", t.menu.tools, <WrenchIcon />, [
+              { label: t.menu.settings, disabled: toolsDisabled, action: props.onOpenSettings },
               "separator",
-              { label: "パスワードの点検", disabled: toolsDisabled, action: () => openTool("audit") },
-              { label: "バックアップ", disabled: toolsDisabled, action: () => openTool("backup") },
+              { label: t.menu.audit, disabled: toolsDisabled, action: () => openTool("audit") },
+              { label: t.menu.backup, disabled: toolsDisabled, action: () => openTool("backup") },
               "separator",
-              { label: "マスターパスワードを変更…", disabled: toolsDisabled, action: () => props.onMaintenance("rekey") },
-              { label: "保管庫を空にする…", disabled: toolsDisabled, danger: true, action: () => props.onMaintenance("reset") },
+              { label: t.menu.rekey, disabled: toolsDisabled, action: () => props.onMaintenance("rekey") },
+              { label: t.menu.reset, disabled: toolsDisabled, danger: true, action: () => props.onMaintenance("reset") },
               "separator",
               // Quitting also works while the tray keeps the app; it waits only for a save in progress.
-              { label: "アプリを終了", disabled: props.isBusy, action: props.onQuit }
+              { label: t.menu.quit, disabled: props.isBusy, action: props.onQuit }
             ])}
-            <button type="button" className="app-menu-trigger" ref={helpRef} aria-label="バージョンと更新" data-tooltip="バージョンと更新"
+            <button type="button" className="app-menu-trigger" ref={helpRef} aria-label={t.menu.info} data-tooltip={t.menu.info}
               onClick={() => { setOpened(null); openInfo(); }}><HelpIcon /></button>
             {props.isUnlocked && <>
               <span className="app-menu-divider" aria-hidden="true" />
-              <button type="button" className="app-menu-trigger" aria-label="ロック" data-tooltip="ロック（Ctrl+L）" disabled={disabled || props.isLoading}
+              <button type="button" className="app-menu-trigger" aria-label={t.menu.lock} data-tooltip={t.menu.lockWithKey} disabled={disabled || props.isLoading}
                 onClick={() => { setOpened(null); void Promise.resolve().then(props.onLock).catch(() => undefined); }}><LockIcon /></button>
             </>}
           </div>
           <div className="app-titlebar-spacer" aria-hidden="true" data-tauri-drag-region />
-          <div className="window-controls" aria-label="ウィンドウ">
-            <button type="button" className="window-control" aria-label="最小化" data-tooltip="最小化"
+          <div className="window-controls" aria-label={t.menu.window}>
+            <button type="button" className="window-control" aria-label={t.menu.minimize} data-tooltip={t.menu.minimize}
               onClick={() => { void windowControls.minimize().catch(() => undefined); }}><MinimizeIcon /></button>
-            {!props.isCompact && <button type="button" className="window-control" aria-label={isMaximized ? "元に戻す" : "最大化"} data-tooltip={isMaximized ? "元に戻す" : "最大化"}
+            {!props.isCompact && <button type="button" className="window-control" aria-label={isMaximized ? t.menu.restore : t.menu.maximize} data-tooltip={isMaximized ? t.menu.restore : t.menu.maximize}
               onClick={() => { void windowControls.toggleMaximize().catch(() => undefined); }}>{isMaximized ? <RestoreIcon /> : <MaximizeIcon />}</button>}
             <button type="button" className="window-control window-control--close" aria-label={closeLabel} data-tooltip={closeLabel}
               onClick={() => { void windowControls.close().catch(() => undefined); }}><WindowCloseIcon /></button>

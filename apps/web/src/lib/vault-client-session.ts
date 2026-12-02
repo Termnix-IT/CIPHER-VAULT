@@ -1,7 +1,8 @@
 import type { VaultStatus } from "@password-manager/shared/types";
+import { AppError } from "./i18n/errors";
 
-export class VaultSessionChangedError extends Error {
-  constructor() { super("保管庫の状態が変わりました。もう一度操作してください"); }
+export class VaultSessionChangedError extends AppError {
+  constructor() { super("sessionChanged"); }
 }
 
 // Fence promises at the transport boundary, including dialogs outside App's state.

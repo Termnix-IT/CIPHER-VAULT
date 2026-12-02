@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { currentConfirm, subscribeConfirms, type ConfirmRequest } from "../lib/confirm";
 import { showModalDialog } from "../lib/modal";
+import { t } from "../lib/i18n";
 import { CloseIcon } from "./Icons";
 
 /** Shows the questions asked with askConfirm (lib/confirm.ts), one at a time. */
@@ -45,11 +46,11 @@ function ConfirmDialog({ request }: { request: ConfirmRequest }) {
     }}>
     <header className="vault-tool-heading">
       <h2 id="confirm-dialog-title">{request.title}</h2>
-      <button className="icon-btn" type="button" aria-label="閉じる" data-tooltip="閉じる" onClick={() => request.answer(false)}><CloseIcon /></button>
+      <button className="icon-btn" type="button" aria-label={t.common.close} data-tooltip={t.common.close} onClick={() => request.answer(false)}><CloseIcon /></button>
     </header>
     <p className="confirm-dialog-message" id="confirm-dialog-message">{request.message}</p>
     <footer className="dialog-footer">
-      <button ref={cancel} className="btn" type="button" data-confirm-cancel onClick={() => request.answer(false)}>{request.cancelLabel ?? "キャンセル"}</button>
+      <button ref={cancel} className="btn" type="button" data-confirm-cancel onClick={() => request.answer(false)}>{request.cancelLabel ?? t.common.cancel}</button>
       <button className="btn btn--danger" type="button" data-confirm-accept onClick={() => request.answer(true)}>{request.confirmLabel}</button>
     </footer>
   </dialog>;

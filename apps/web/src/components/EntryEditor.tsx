@@ -4,6 +4,7 @@ import type { FinancialExtraSecret, VaultEntry, VaultEntryType, VaultEntryUpsert
 import { CheckIcon, CloseIcon, CopyIcon, ExternalLinkIcon, EyeIcon, GripIcon } from "./Icons";
 import { entryTypeLabel } from "../lib/entry-list";
 import { askConfirm } from "../lib/confirm";
+import { t } from "../lib/i18n";
 
 export { entryTypeLabel };
 
@@ -30,11 +31,13 @@ type EntryEditorProps = {
   onCancel: () => void;
   /** Opens the saved entry's URL in the browser. The URL is read from the vault, not from this form. */
   onOpenUrl?: () => void;
+  /** Drags the saved password into another app. The vault's value is used, never one from this form. */
+  onDragPassword?: () => Promise<void>;
   /** The compact view: the values used to sign in, without the group, tags and notes. */
   compact?: boolean;
 };
 
-const TYPES: { type: VaultEntryType; label: string }[] = [{ type: "login", label: "ログイン" }, { type: "apiKey", label: "APIキー" }, { type: "creditCard", label: "カード" }, { type: "financial", label: "銀行/証券" }];
+const TYPES: VaultEntryType[] = ["login", "apiKey", "creditCard", "financial"];
 const MAX_EXTRA_SECRETS = 8;
 
 function hiddenSecrets(): Record<SecretField, Visibility> {
@@ -51,13 +54,14 @@ function toDraft(entry: VaultEntry | null, type: VaultEntryType = "login"): Draf
     expiryMonth: entry?.type === "creditCard" ? entry.card.expiryMonth ?? "" : "", securityCode: entry?.type === "creditCard" ? entry.card.securityCode : "" };
 }
 
-export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, onDirtyChange, onGenerate, onCopy, onSave, onDelete, onCancel, onOpenUrl, compact = false }: EntryEditorProps) {
+export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, onDirtyChange, onGenerate, onCopy, onSave, onDelete, onCancel, onOpenUrl, onDragPassword, compact = false }: EntryEditorProps) {
   const [initial, setInitial] = useState(() => toDraft(entry));
   const [draft, setDraft] = useState(initial);
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
   const [showExtras, setShowExtras] = useState(() => Boolean(entry && (entry.group || entry.tags.length || entry.notes)));
   const copyRequest = useRef(0), draftEpoch = useRef(0);
   const [visibility, setVisibility] = useState(hiddenSecrets);
+  const [draggingPassword, setDraggingPassword] = useState(false);
   const alive = useRef(true);
   const fieldId = useId();
   const editing = isEditing || !entry;
@@ -85,6 +89,30 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     return () => window.clearTimeout(timer);
   }, [armedField]);
 
+  // A revealed secret leaves the screen only by a copy or its handle. A selection can begin outside the
+  // value and reach over it, so no text on the page is dragged while a secret is shown.
+  const secretShown = Object.values(visibility).includes("visible");
+  useEffect(() => {
+    if (!secretShown) return;
+    const refuse = (event: DragEvent) => {
+      if (!(event.target instanceof Element && event.target.closest(".drag-handle"))) event.preventDefault();
+    };
+    window.addEventListener("dragstart", refuse, true);
+    return () => window.removeEventListener("dragstart", refuse, true);
+  }, [secretShown]);
+
+  // A password dragged back over this window is not accepted anywhere in it (apps/desktop/src/password_drag.rs).
+  useEffect(() => {
+    if (!draggingPassword) return;
+    const refuse = (event: DragEvent) => {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+    };
+    const names = ["dragenter", "dragover", "drop"] as const;
+    for (const name of names) window.addEventListener(name, refuse, true);
+    return () => { for (const name of names) window.removeEventListener(name, refuse, true); };
+  }, [draggingPassword]);
+
   function change(key: DraftText, value: string) {
     draftEpoch.current++; copyRequest.current++;
     setDraft((current) => ({ ...current, [key]: value })); setVisibility(hiddenSecrets()); setCopiedLabel(null);
@@ -101,9 +129,9 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     const hasSpecificValues = draft.extraSecrets.length > 0 || [draft.loginId, draft.password, draft.tradingPassword, draft.apiKey, draft.keyId, draft.expiresOn, draft.cardNumber, draft.cardholder, draft.expiryMonth, draft.securityCode].some(Boolean);
     const epoch = draftEpoch.current;
     if (hasSpecificValues && (!await askConfirm({
-      title: "種類を変えますか？",
-      message: "種類を変えると、入力中のIDやパスワードなどは消えます。名前・URL・グループ・タグ・メモは残ります。",
-      confirmLabel: "種類を変える"
+      title: t.editor.typeChangeTitle,
+      message: t.editor.typeChangeMessage,
+      confirmLabel: t.editor.typeChangeConfirm
     }) || epoch !== draftEpoch.current)) return;
     draftEpoch.current++; copyRequest.current++;
     setDraft((current) => ({ ...toDraft(null, type), serviceName: current.serviceName, url: current.url, group: current.group, tags: current.tags, notes: current.notes }));
@@ -139,7 +167,7 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     catch { /* Keep the draft open; the app displays the save error. */ }
   }
   function field(key: DraftText, label: string, required = false, inputType = "text", placeholder?: string) {
-    return <label className="editor-field"><span className="form-label">{label}{required && <span className="form-required" aria-hidden="true">必須</span>}</span>
+    return <label className="editor-field"><span className="form-label">{label}{required && <span className="form-required" aria-hidden="true">{t.common.required}</span>}</span>
       <input className="form-input" type={inputType} value={draft[key]} required={required} disabled={busy || isGenerating}
         placeholder={placeholder ?? (inputType === "month" ? "YYYY-MM" : inputType === "date" ? "YYYY-MM-DD" : undefined)}
         autoFocus={key === "serviceName"} autoComplete="off" onChange={(event) => change(key, event.target.value)} />
@@ -149,19 +177,19 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
   function copyButton(value: string, label: string) {
     const copied = copiedLabel === label;
     return <button className={`icon-btn copy-btn ${copied ? "copy-btn--copied" : ""}`} type="button" disabled={!value || busy}
-      aria-label={`${label}をコピー`} data-tooltip={copied ? "コピーしました" : `${label}をコピー`}
+      aria-label={t.common.copy(label)} data-tooltip={copied ? t.editor.copied : t.common.copy(label)}
       onClick={() => { void copy(value, label); }}>
       {copied ? <CheckIcon /> : <CopyIcon />}
     </button>;
   }
-  function secretToggle(key: SecretField, label: string) {
+  function secretToggle(key: SecretField, label: string, dragging = false) {
     const state = visibility[key] ?? "hidden"; // Extra secrets have no entry until first toggled.
     const hintId = `${fieldId}-${key}-hint`;
     return <span className="password-visibility-wrap">
-      <button className="icon-btn password-visibility-btn" type="button" disabled={busy || isGenerating}
-        aria-label={state === "visible" ? `${label}を隠す` : `${label}を表示（2回クリック）`}
+      <button className="icon-btn password-visibility-btn" type="button" disabled={busy || isGenerating || dragging}
+        aria-label={state === "visible" ? t.editor.hide(label) : t.editor.show(label)}
         aria-pressed={state === "visible"} aria-describedby={hintId}
-        data-tooltip={state === "visible" ? `${label}を隠す` : `${label}を表示（2回クリック）`}
+        data-tooltip={state === "visible" ? t.editor.hide(label) : t.editor.show(label)}
         onKeyDown={(event) => {
           // Holding a key must never count as the two deliberate activations needed to reveal.
           if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
@@ -175,30 +203,30 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
         })}>
         <EyeIcon crossed={state === "visible"} />
       </button>
-      <span id={hintId} className="password-visibility-hint" role="status">{state === "armed" ? "もう一度で表示" : ""}</span>
+      <span id={hintId} className="password-visibility-hint" role="status">{state === "armed" ? t.editor.showAgain : ""}</span>
     </span>;
   }
   function extraSecretInput(secret: FinancialExtraSecret, index: number) {
     const key = `extra-${index}` as const;
-    const label = secret.label.trim() || `追加の秘密${index + 1}`;
+    const label = secret.label.trim() || t.editor.extraSecret(index + 1);
     return <div className="editor-field editor-extra-secret" key={index}>
-      <input className="form-input" aria-label={`追加の秘密${index + 1}の名前`} placeholder="名前" required disabled={busy || isGenerating}
+      <input className="form-input" aria-label={t.editor.extraSecretName(index + 1)} placeholder={t.editor.namePlaceholder} required disabled={busy || isGenerating}
         autoComplete="off" value={secret.label} onChange={(event) => changeExtraSecret(index, { label: event.target.value })} />
       <div className="password-input-wrap">
-        <input className="form-input" aria-label={`${label}の値`} type={visibility[key] === "visible" ? "text" : "password"}
+        <input className="form-input" aria-label={t.editor.valueOf(label)} type={visibility[key] === "visible" ? "text" : "password"}
           autoComplete="new-password" spellCheck={false} required disabled={busy || isGenerating}
           value={secret.value} onChange={(event) => changeExtraSecret(index, { value: event.target.value })} />
         {secretToggle(key, label)}
       </div>
       <span className="field-actions">
-        <button className="icon-btn" type="button" aria-label={`${label}を削除`} data-tooltip={`${label}を削除`} disabled={busy || isGenerating}
+        <button className="icon-btn" type="button" aria-label={t.editor.remove(label)} data-tooltip={t.editor.remove(label)} disabled={busy || isGenerating}
           onClick={() => changeExtraSecrets((secrets) => secrets.filter((_secret, position) => position !== index))}><CloseIcon /></button>
       </span>
     </div>;
   }
   function secretInput(key: DraftSecret, label: string, required = false) {
     const id = `${fieldId}-${key}`;
-    return <div className="editor-field"><label className="form-label" htmlFor={id}>{label}{required && <span className="form-required" aria-hidden="true">必須</span>}</label>
+    return <div className="editor-field"><label className="form-label" htmlFor={id}>{label}{required && <span className="form-required" aria-hidden="true">{t.common.required}</span>}</label>
       <div className="password-input-wrap">
         <input id={id} className="form-input" type={visibility[key] === "visible" ? "text" : "password"}
           autoComplete="new-password" spellCheck={false} required={required} disabled={busy || isGenerating}
@@ -206,7 +234,7 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
         {secretToggle(key, label)}
       </div>
       <span className="field-actions">
-        {key === "password" ? <button className="btn btn--small" type="button" disabled={busy || isGenerating} onClick={() => void generate()}>{isGenerating ? "生成中…" : "生成"}</button>
+        {key === "password" ? <button className="btn btn--small" type="button" disabled={busy || isGenerating} onClick={() => void generate()}>{isGenerating ? t.editor.generating : t.editor.generate}</button>
           : copyButton(draft[key], label)}
       </span>
     </div>;
@@ -214,10 +242,11 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
   /**
    * Drags the value into another app's field, such as a browser's sign-in form. Only the login ID
    * of a login offers this: a dragged value is handed to every window the pointer crosses and can
-   * land in a search box or chat, so passwords and account numbers stay with the expiring copy.
+   * land in a search box or chat, so account numbers stay with the expiring copy. A login's password
+   * is dragged only when the settings allow it, and then by the desktop app (passwordHandle).
    */
   function dragHandle(value: string, label: string) {
-    return <span className="drag-handle" draggable={!busy} role="img" aria-label={`${label}をドラッグして入力欄へ`} data-tooltip={`ドラッグして入力欄へ（${label}）`}
+    return <span className="drag-handle" draggable={!busy} role="img" aria-label={t.editor.drag(label)} data-tooltip={t.editor.dragTip(label)}
       onDragStart={(event) => {
         event.dataTransfer.effectAllowed = "copy";
         event.dataTransfer.setData("text/plain", value);
@@ -230,6 +259,19 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
         window.setTimeout(() => image.remove(), 0);
       }}><GripIcon /></span>;
   }
+  /**
+   * Starts the desktop's own drag in place of the page's: the password never enters the page's drag
+   * data, stays masked, and a lock can call the drag off. The row shows that it is being dragged.
+   */
+  function passwordHandle(label: string) {
+    return <span className="drag-handle" draggable={!busy && !draggingPassword} role="img" aria-label={t.editor.drag(label)} data-tooltip={draggingPassword ? undefined : t.editor.dragTip(label)}
+      onDragStart={(event) => {
+        event.preventDefault();
+        if (!onDragPassword) return;
+        setVisibility(hiddenSecrets()); setDraggingPassword(true);
+        void onDragPassword().finally(() => { if (alive.current) setDraggingPassword(false); });
+      }}><GripIcon /></span>;
+  }
   function viewField(label: string, value: string, copyable = false, plain = false, draggable = false) {
     if (!value) return null;
     return <div className="entry-view-field"><dt>{label}</dt><dd className={plain ? "entry-view-plain" : undefined}>{value}</dd>
@@ -240,16 +282,18 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     if (!value) return null;
     return <div className="entry-view-field"><dt>URL</dt><dd>{value}</dd>
       <span className="field-actions">
-        {onOpenUrl && <button className="icon-btn open-url-btn" type="button" disabled={busy} aria-label="URLをブラウザで開く"
-          data-tooltip="ブラウザで開く（Ctrl+U）" onClick={onOpenUrl}><ExternalLinkIcon /></button>}
+        {onOpenUrl && <button className="icon-btn open-url-btn" type="button" disabled={busy} aria-label={t.common.openUrl}
+          data-tooltip={t.editor.openUrlTip} onClick={onOpenUrl}><ExternalLinkIcon /></button>}
         {copyButton(value, "URL")}
       </span></div>;
   }
-  function secretView(key: SecretField, label: string, value: string, masked = "••••••••••••") {
+  function secretView(key: SecretField, label: string, value: string, masked = "••••••••••••", draggable = false) {
     if (!value) return null;
-    return <div className="entry-view-field"><dt>{label}</dt>
-      <dd className="secret-value"><span className={visibility[key] === "visible" ? "" : "summary-value--password"}>{visibility[key] === "visible" ? value : masked}</span></dd>
-      <span className="field-actions">{secretToggle(key, label)}{copyButton(value, label)}</span></div>;
+    const dragging = draggable && draggingPassword;
+    const shown = visibility[key] === "visible" && !dragging;
+    return <div className={`entry-view-field ${dragging ? "entry-view-field--dragging" : ""}`}><dt>{label}</dt>
+      <dd className="secret-value"><span className={shown ? "" : "summary-value--password"}>{shown ? value : masked}</span>{draggable && <span className="drag-status" role="status">{dragging ? t.editor.dragging : ""}</span>}</dd>
+      <span className="field-actions">{secretToggle(key, label, dragging)}{copyButton(value, label)}{draggable && passwordHandle(label)}</span></div>;
   }
 
   return <form className={`entry-editor entry-editor--${draft.type} ${editing ? "entry-editor--editing" : ""} ${compact ? "entry-editor--compact" : ""}`} onSubmit={submit}
@@ -260,81 +304,81 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     }}>
     <div className="editor-scroll">
       {editing && !entry && <div className="type-tabs-row">
-        <div className="segmented type-tabs" role="tablist" aria-label="保存する種類">
-          {TYPES.map(({ type, label }) => <button key={type} type="button" role="tab" data-type={type} aria-selected={draft.type === type}
-            disabled={busy || isGenerating} onClick={() => void changeType(type)}>{label}</button>)}
+        <div className="segmented type-tabs" role="tablist" aria-label={t.editor.typeTabs}>
+          {TYPES.map((type) => <button key={type} type="button" role="tab" data-type={type} aria-selected={draft.type === type}
+            disabled={busy || isGenerating} onClick={() => void changeType(type)}>{t.types.chip[type]}</button>)}
         </div>
       </div>}
       {editing ? <div className="editor-fields">
-        {field("serviceName", draft.type === "login" ? "サービス" : "名前", true)}
+        {field("serviceName", draft.type === "login" ? t.labels.service : t.labels.name, true)}
         {draft.type === "login" ? <>
-          {field("loginId", "ログインID", true)}
-          {secretInput("password", "パスワード", true)}
+          {field("loginId", t.labels.loginId, true)}
+          {secretInput("password", t.labels.password, true)}
           {field("url", "URL", false, "text", "https://")}
         </> : draft.type === "apiKey" ? <>
-          {secretInput("apiKey", "キー", true)}
-          {field("keyId", "キーID")}
-          {field("expiresOn", "有効期限", false, "date")}
+          {secretInput("apiKey", t.labels.key, true)}
+          {field("keyId", t.labels.keyId)}
+          {field("expiresOn", t.labels.expiry, false, "date")}
           {field("url", "URL", false, "text", "https://")}
         </> : draft.type === "financial" ? <>
-          {field("loginId", "ログインID", true, "text", "契約者番号・口座番号など")}
-          {secretInput("password", "ログインパスワード", true)}
-          {secretInput("tradingPassword", "取引パスワード")}
+          {field("loginId", t.labels.loginId, true, "text", t.editor.contractPlaceholder)}
+          {secretInput("password", t.labels.loginPassword, true)}
+          {secretInput("tradingPassword", t.labels.tradingPassword)}
           {draft.extraSecrets.map(extraSecretInput)}
           {draft.extraSecrets.length < MAX_EXTRA_SECRETS && <div className="editor-more">
             <button className="text-btn" type="button" disabled={busy || isGenerating}
-              onClick={() => changeExtraSecrets((secrets) => [...secrets, { label: "", value: "" }])}>＋ 第2暗証番号などを追加</button>
+              onClick={() => changeExtraSecrets((secrets) => [...secrets, { label: "", value: "" }])}>{t.editor.addExtraSecret}</button>
           </div>}
           {field("url", "URL", false, "text", "https://")}
         </> : <>
-          {secretInput("cardNumber", "カード番号", true)}
-          {field("cardholder", "名義")}
-          {field("expiryMonth", "有効期限", false, "month")}
-          {secretInput("securityCode", "セキュリティコード")}
+          {secretInput("cardNumber", t.labels.cardNumber, true)}
+          {field("cardholder", t.labels.cardholder)}
+          {field("expiryMonth", t.labels.expiry, false, "month")}
+          {secretInput("securityCode", t.labels.securityCode)}
           {field("url", "URL", false, "text", "https://")}
         </>}
-        {showExtras ? <div className="editor-meta" role="group" aria-label="グループ・タグ・メモ">
-          {field("group", "グループ", false, "text", "仕事")}
-          {field("tags", "タグ", false, "text", "SNS, 個人")}
-          <div className="editor-field editor-notes"><label className="form-label" htmlFor={`${fieldId}-notes`}>メモ</label>
+        {showExtras ? <div className="editor-meta" role="group" aria-label={t.editor.meta}>
+          {field("group", t.labels.group, false, "text", t.editor.groupPlaceholder)}
+          {field("tags", t.labels.tags, false, "text", t.editor.tagsPlaceholder)}
+          <div className="editor-field editor-notes"><label className="form-label" htmlFor={`${fieldId}-notes`}>{t.labels.notes}</label>
             <textarea id={`${fieldId}-notes`} className="form-textarea" rows={3} disabled={busy} value={draft.notes} onChange={(event) => change("notes", event.target.value)} />
           </div>
         </div> : <div className="editor-more">
-          <button className="text-btn" type="button" disabled={busy} onClick={() => setShowExtras(true)}>＋ グループ・タグ・メモを追加</button>
+          <button className="text-btn" type="button" disabled={busy} onClick={() => setShowExtras(true)}>{t.editor.addMeta}</button>
         </div>}
       </div> : entry && <><dl className="entry-view-fields">
         {entry.type === "apiKey" ? <>
-          {secretView("apiKey", "キー", entry.apiKey.key)}
-          {viewField("キーID", entry.apiKey.keyId, true)}
-          {viewField("有効期限", entry.apiKey.expiresOn ?? "")}
+          {secretView("apiKey", t.labels.key, entry.apiKey.key)}
+          {viewField(t.labels.keyId, entry.apiKey.keyId, true)}
+          {viewField(t.labels.expiry, entry.apiKey.expiresOn ?? "")}
         </> : entry.type === "creditCard" ? <>
-          {secretView("cardNumber", "カード番号", entry.card.number, `•••• •••• •••• ${entry.card.number.replace(/\D/g, "").slice(-4)}`)}
-          {viewField("名義", entry.card.cardholder)}
-          {viewField("有効期限", entry.card.expiryMonth ?? "")}
-          {secretView("securityCode", "セキュリティコード", entry.card.securityCode, "•••")}
+          {secretView("cardNumber", t.labels.cardNumber, entry.card.number, `•••• •••• •••• ${entry.card.number.replace(/\D/g, "").slice(-4)}`)}
+          {viewField(t.labels.cardholder, entry.card.cardholder)}
+          {viewField(t.labels.expiry, entry.card.expiryMonth ?? "")}
+          {secretView("securityCode", t.labels.securityCode, entry.card.securityCode, "•••")}
         </> : entry.type === "financial" ? <>
-          {viewField("ログインID", entry.financial.loginId, true)}
-          {secretView("password", "ログインパスワード", entry.financial.loginPassword)}
-          {secretView("tradingPassword", "取引パスワード", entry.financial.tradingPassword)}
+          {viewField(t.labels.loginId, entry.financial.loginId, true)}
+          {secretView("password", t.labels.loginPassword, entry.financial.loginPassword)}
+          {secretView("tradingPassword", t.labels.tradingPassword, entry.financial.tradingPassword)}
           {entry.financial.extraSecrets.map((secret, index) => <Fragment key={index}>{secretView(`extra-${index}`, secret.label, secret.value)}</Fragment>)}
         </> : <>
-          {viewField("ログインID", entry.loginId, true, false, true)}
-          {secretView("password", "パスワード", entry.password)}
+          {viewField(t.labels.loginId, entry.loginId, true, false, true)}
+          {secretView("password", t.labels.password, entry.password, undefined, Boolean(onDragPassword))}
         </>}
         {urlField(entry.url)}
       </dl>
       {/* Group, tags and notes organize the entry; they sit apart from the values used to sign in, and quieter. */}
-      {!compact && (entry.group || entry.tags.length > 0 || entry.notes) && <dl className="entry-view-fields entry-view-meta" aria-label="グループ・タグ・メモ">
-        {viewField("グループ", entry.group ?? "", false, true)}
-        {entry.tags.length > 0 && <div className="entry-view-field"><dt>タグ</dt><dd className="entry-view-tags">{entry.tags.map((tag, index) => <span key={`${tag}-${index}`} className="tag-chip">{tag}</span>)}</dd><span /></div>}
-        {entry.notes && <div className="entry-view-field entry-view-notes"><dt>メモ</dt><dd>{entry.notes}</dd><span /></div>}
+      {!compact && (entry.group || entry.tags.length > 0 || entry.notes) && <dl className="entry-view-fields entry-view-meta" aria-label={t.editor.meta}>
+        {viewField(t.labels.group, entry.group ?? "", false, true)}
+        {entry.tags.length > 0 && <div className="entry-view-field"><dt>{t.labels.tags}</dt><dd className="entry-view-tags">{entry.tags.map((tag, index) => <span key={`${tag}-${index}`} className="tag-chip">{tag}</span>)}</dd><span /></div>}
+        {entry.notes && <div className="entry-view-field entry-view-notes"><dt>{t.labels.notes}</dt><dd>{entry.notes}</dd><span /></div>}
       </dl>}</>}
     </div>
     {editing && <div className="editor-actions">
-      {entry && onDelete && <button className="text-btn text-btn--danger entry-delete" type="button" disabled={busy || isGenerating} onClick={onDelete}>削除</button>}
+      {entry && onDelete && <button className="text-btn text-btn--danger entry-delete" type="button" disabled={busy || isGenerating} onClick={onDelete}>{t.common.delete}</button>}
       <span className="editor-actions-spacer" />
-      <button className="btn" type="button" disabled={busy || isGenerating} onClick={onCancel}>キャンセル</button>
-      <button className="btn btn--primary editor-save-btn" type="submit" disabled={busy || isGenerating}>{isSaving ? "保存中…" : "保存"}</button>
+      <button className="btn" type="button" disabled={busy || isGenerating} onClick={onCancel}>{t.common.cancel}</button>
+      <button className="btn btn--primary editor-save-btn" type="submit" disabled={busy || isGenerating}>{isSaving ? t.common.saving : t.common.save}</button>
     </div>}
   </form>;
 }

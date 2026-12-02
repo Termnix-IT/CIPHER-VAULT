@@ -3,9 +3,13 @@
 //! window asks here instead. Only a Blob made by the bundled screen may be saved; any other
 //! download is refused, so the window never fetches a file from elsewhere.
 
+#[cfg(not(feature = "e2e"))]
+use crate::SharedDesktop;
 use crate::is_application_url;
 use std::path::{Path, PathBuf};
 use tauri::webview::DownloadEvent;
+#[cfg(not(feature = "e2e"))]
+use tauri::Manager;
 use tauri::{Runtime, Url, Webview};
 
 /// A `blob:` URL whose origin is the bundled screen, such as `blob:http://tauri.localhost/<uuid>`.
@@ -45,10 +49,11 @@ pub fn handle<R: Runtime>(webview: Webview<R>, event: DownloadEvent<'_>) -> bool
 /// The save dialog, owned by the window so it stays in front of it. Cancel stops the download.
 #[cfg(not(feature = "e2e"))]
 fn choose<R: Runtime>(webview: &Webview<R>, destination: &Path) -> Option<PathBuf> {
+    let texts = webview.state::<SharedDesktop>().language.get().texts();
     let mut dialog = rfd::FileDialog::new()
-        .set_title("バックアップの保存先")
+        .set_title(texts.backup_dialog)
         .set_file_name(suggested_name(destination))
-        .add_filter("CIPHER VAULT バックアップ", &["cvault"]);
+        .add_filter(texts.backup_files, &["cvault"]);
     if let Some(folder) = destination.parent().filter(|folder| folder.is_dir()) {
         dialog = dialog.set_directory(folder);
     }

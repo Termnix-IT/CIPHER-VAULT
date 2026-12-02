@@ -7,7 +7,7 @@
 
 use super::{Busy, Storage, Vault, open_storage, recovery_required};
 use crate::crypto::{self, CryptoError, Secret};
-use crate::error::{self, Result, VaultError};
+use crate::error::{self, ErrorKind, Result, VaultError};
 use crate::maintenance::{self, Code, Credentials, Hint, Operation, Outcome, Start, Stop, translate};
 use crate::selection::{self, Selection};
 use crate::session::{LockReason, parse_session_id};
@@ -16,8 +16,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-const SWITCHING: &str = "保管庫の切り替えが進行中です";
-const CANCELLED: &str = "保管庫の切り替えは取り消されました";
 /// How long a closed vault may still be in use by a call that started before the switch.
 const RELEASE_WAIT: Duration = Duration::from_secs(5);
 
@@ -28,12 +26,12 @@ impl Vault {
         self.available()?;
         let expected = parse_session_id(session_id)?;
         self.require_generation(&expected)?;
-        let _busy = Busy::claim(&self.switching).ok_or_else(|| VaultError::conflict(SWITCHING))?;
+        let _busy = Busy::claim(&self.switching).ok_or_else(|| VaultError::conflict(ErrorKind::SwitchInProgress))?;
         let request = maintenance::parse(payload)?;
         self.require_generation(&expected)?;
         let recovering = request.operation == Operation::Recover;
         if recovering != matches!(*self.storage(), Storage::RecoveryRequired { .. }) {
-            return Err(VaultError::conflict("現在の保管庫ではこの操作を実行できません"));
+            return Err(VaultError::conflict(ErrorKind::MaintenanceUnavailable));
         }
         let (hint, selected) = if recovering {
             (Some(maintenance::recovery_hint(&self.root).map_err(translate)?), None)
@@ -41,14 +39,14 @@ impl Vault {
             (None, Some(maintenance::selected(&self.root).map_err(translate)?))
         };
         if selected.as_ref().is_some_and(Option::is_none) {
-            return Err(VaultError::conflict("保管庫を作成してから操作してください"));
+            return Err(VaultError::conflict(ErrorKind::MaintenanceRequiresVault));
         }
         let reset_hint = hint.as_ref().is_some_and(|hint| hint.mode() == "reset");
         if reset_hint && !request.confirmation {
-            return Err(VaultError::bad_request("空の保管庫への切り替え確認が必要です"));
+            return Err(VaultError::bad_request(ErrorKind::EmptyVaultConfirmationRequired));
         }
         if !reset_hint && recovering && request.confirmation {
-            return Err(VaultError::bad_request("復旧内容に対応しない確認項目です"));
+            return Err(VaultError::bad_request(ErrorKind::RecoveryConfirmationMismatch));
         }
         let owner_key = if recovering {
             None
@@ -68,7 +66,7 @@ impl Vault {
 
         let credentials = Credentials { master: &request.master_password, new: &request.new_master_password, passphrase: &request.backup_passphrase };
         let aborted = || self.session_at(|session, now| session.id(now)) != generation;
-        let outer = || -> Outcome<()> { if aborted() { Err(Stop::Error(VaultError::conflict(CANCELLED))) } else { Ok(()) } };
+        let outer = || -> Outcome<()> { if aborted() { Err(Stop::Error(VaultError::conflict(ErrorKind::SwitchCancelled))) } else { Ok(()) } };
         let inner = || -> Outcome<()> { if aborted() { Err(Stop::Code(Code::Busy)) } else { Ok(()) } };
         let guarded = |action: &dyn Fn() -> Result<Secret>| self.guard.run(|| self.now().monotonic, action);
         let root = self.root.as_path();

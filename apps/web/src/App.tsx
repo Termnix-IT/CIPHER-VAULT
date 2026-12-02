@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLIPBOARD_CLEAR_AFTER_MS } from "@password-manager/shared";
-import type { EntryIcon, VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload, VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
+import type { DesktopSettingsState, EntryIcon, LanguageSetting, LanguageState, VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload, VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
 import {
-  copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, fetchVaultStatus, generatePassword, getDesktopSettings, setEntryIcon, setEntryFavorite,
+  copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, fetchVaultStatus, generatePassword, getDesktopSettings, getLanguage, dragEntryPassword, changeLanguage, setEntryIcon, setEntryFavorite,
   recordEntryUse, openEntryUrl, lockVault, lockViewLocally, observeVaultStatus, quitApp, recordVaultActivity, setEntriesGroup, setupVault, unlockVault,
   updateEntry, windowControls
 } from "./lib/api";
@@ -10,7 +10,7 @@ import { LockScreen } from "./pages/LockScreen";
 import { VaultDashboard, type CopyNotice } from "./pages/VaultDashboard";
 import { CompactView } from "./pages/CompactView";
 import { AppMenu } from "./components/AppMenu";
-import { SettingsDialog, autoLockText } from "./components/SettingsDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { VaultSessionChangedError } from "./lib/vault-client-session";
 import { applyDesignMode, readDesignMode, saveDesignMode, type DesignMode } from "./lib/design-mode";
 import { VaultMaintenance } from "./components/VaultMaintenance";
@@ -20,7 +20,12 @@ import { readSidebarCollapsed, saveSidebarCollapsed } from "./lib/layout-prefs";
 import { loginIdOf, primarySecretOf } from "./lib/entry-list";
 import { shortcutOf } from "./lib/shortcuts";
 import { askDiscard, dismissConfirms } from "./lib/confirm";
+import { errorText, setLanguage, t, useLanguage, type LiveText } from "./lib/i18n";
+import type { Messages } from "./lib/i18n/ja";
 import { ConfirmHost } from "./components/ConfirmDialog";
+
+/** What a failed action shows: the error's own text, or else what failed. */
+const failure = (error: unknown, what: (messages: Messages["app"]) => string): LiveText => () => errorText(error, what(t.app));
 
 type UnlockVeil = { shell: DOMRect; mark: DOMRect };
 const UNLOCK_VEIL_MS = 480;
@@ -28,6 +33,9 @@ const UNLOCK_VEIL_MS = 480;
 const USE_RECORD_INTERVAL_MS = 60_000;
 
 export function App() {
+  // Every text below is read while rendering, so a change of language renders all of it again.
+  useLanguage();
+  const [languageState, setLanguageState] = useState<LanguageState | null>(null);
   const [maintenanceOpened, setMaintenanceOpened] = useState(false);
   const [maintenanceRequest, setMaintenanceRequest] = useState<VaultMaintenanceOperation | null>(null);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
@@ -41,8 +49,8 @@ export function App() {
   const [isDeletingEntry, setIsDeletingEntry] = useState(false);
   const [isLoadingEntryDetail, setIsLoadingEntryDetail] = useState(false);
   const [isGeneratingPassword, setIsGeneratingPassword] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [lockNotice, setLockNotice] = useState("");
+  const [errorSource, setErrorSource] = useState<{ text: LiveText } | null>(null);
+  const [lockNotice, setLockNotice] = useState<{ text: LiveText } | null>(null);
   const [copyNotice, setCopyNotice] = useState<CopyNotice | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
   const copyCount = useRef(0);
@@ -60,6 +68,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Whether the close button puts the window in the tray; the title bar names what it does.
   const [closeToTray, setCloseToTray] = useState(false);
+  // Off until the settings say otherwise, so a failed read never offers the drag.
+  const [dragPassword, setDragPassword] = useState(false);
   // Counts the returns from the tray; each one draws the page again once the state has been read.
   const [revealCount, setRevealCount] = useState(0);
   // Resolved once the page is drawn again after a return; the summons and the settings wait for it.
@@ -75,6 +85,9 @@ export function App() {
   const statusRef = useRef<VaultStatus | null>(null);
   const maintenanceRequired = vaultStatus?.maintenance?.state !== undefined && vaultStatus.maintenance.state !== "ready";
   useEffect(() => { if (maintenanceRequired) setMaintenanceOpened(true); }, [maintenanceRequired]);
+  const errorMessage = errorSource?.text() ?? "";
+  const clearError = () => setErrorSource(null);
+  const showError = (text: LiveText) => setErrorSource({ text });
   const viewEpoch = useRef(0);
   const submission = useRef(0);
 
@@ -88,13 +101,15 @@ export function App() {
       setIsFormOpen(false); setIsEditingEntry(false); setHasUnsavedChanges(false);
       setIsLoadingEntries(false); setIsLoadingEntryDetail(false);
       setIsCreatingEntry(false); setIsUpdatingEntry(false); setIsDeletingEntry(false); setIsGeneratingPassword(false);
-      setErrorMessage(""); setSettingsOpen(false); lastUseRecord.current.clear(); dismissConfirms();
+      clearError(); setSettingsOpen(false); lastUseRecord.current.clear(); dismissConfirms();
       const minutes = state.autoLockMinutes ?? previous?.autoLockMinutes;
-      const idleFor = typeof minutes === "number" ? `${autoLockText(minutes)}間` : "しばらく";
-      setLockNotice(state.lockReason === "idle" ? `${idleFor}操作がなかったのでロックしました`
-        : state.lockReason === "clock-change" ? "パソコンの時刻が変わったのでロックしました"
-        : state.lockReason === "screen-lock" || state.lockReason === "screen-unlock" ? "パソコンの画面ロックに合わせてロックしました"
-        : state.lockReason === "suspend" || state.lockReason === "resume" ? "スリープに合わせてロックしました" : "");
+      const idleMinutes = typeof minutes === "number" ? minutes : null;
+      const reason = state.lockReason;
+      const notice: LiveText | null = reason === "idle" ? () => t.app.idleLocked(idleMinutes)
+        : reason === "clock-change" ? () => t.app.clockLocked
+        : reason === "screen-lock" || reason === "screen-unlock" ? () => t.app.screenLocked
+        : reason === "suspend" || reason === "resume" ? () => t.app.sleepLocked : null;
+      setLockNotice(notice && { text: notice });
     }
     setVaultStatus(state);
   }), []);
@@ -176,7 +191,7 @@ export function App() {
       setEntries(response.items);
       setSelectedEntry((current) => current && response.items.some((entry) => entry.id === current.id) ? current : null);
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "一覧を読み込めませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.listFailed));
     } finally {
       if (isCurrent(epoch)) setIsLoadingEntries(false);
     }
@@ -193,12 +208,12 @@ export function App() {
   // Only the list changes: the open item, and a form on it, stay as they are.
   async function handleSetEntryFavorite(id: string, favorite: boolean) {
     const epoch = viewEpoch.current;
-    setErrorMessage("");
+    clearError();
     try {
       const summary = await serialWrite(() => setEntryFavorite(id, favorite));
       if (isCurrent(epoch)) replaceSummary(summary);
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "お気に入りを変更できませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.favoriteFailed));
     }
   }
 
@@ -215,41 +230,41 @@ export function App() {
 
   async function handleOpenUrl(id: string) {
     const epoch = viewEpoch.current;
-    setErrorMessage("");
+    clearError();
     try {
       await openEntryUrl(id);
       if (!isCurrent(epoch)) return;
-      showNotice("ブラウザでURLを開きました");
+      showNotice(() => t.app.urlOpened);
       recordUse(id);
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "URLを開けませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.urlFailed));
     }
   }
 
   async function handleVaultSubmit(masterPassword: string) {
     const request = ++submission.current;
-    setIsSubmitting(true); setErrorMessage(""); setLockNotice("");
+    setIsSubmitting(true); clearError(); setLockNotice(null);
     try {
       if (statusRef.current?.isConfigured) await unlockVault({ masterPassword });
       else await setupVault({ masterPassword });
     } catch (error) {
-      if (request === submission.current) setErrorMessage(error instanceof Error ? error.message : "保管庫を開けませんでした");
+      if (request === submission.current) showError(failure(error, (m) => m.openFailed));
     } finally {
       if (request === submission.current) setIsSubmitting(false);
     }
   }
 
   async function handleLockVault() {
-    if (hasUnsavedChanges && !await askDiscard("破棄してロック", "ロックします")) return;
+    if (hasUnsavedChanges && !await askDiscard("lock")) return;
     try { await lockVault(); }
     catch (error) {
-      if (statusRef.current?.isUnlocked) setErrorMessage(error instanceof Error ? error.message : "ロックできませんでした");
+      if (statusRef.current?.isUnlocked) showError(failure(error, (m) => m.lockFailed));
     }
   }
 
   async function handleCreateEntry(payload: VaultEntryUpsertPayload) {
     const epoch = viewEpoch.current;
-    setIsCreatingEntry(true); setErrorMessage("");
+    setIsCreatingEntry(true); clearError();
     try {
       const created = await serialWrite(() => createEntry(payload));
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
@@ -257,26 +272,26 @@ export function App() {
       await refreshEntries();
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "保存できませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.saveFailed));
       throw error;
     } finally { if (isCurrent(epoch)) setIsCreatingEntry(false); }
   }
 
   async function handleSelectEntry(id: string) {
     const epoch = viewEpoch.current;
-    setIsLoadingEntryDetail(true); setErrorMessage("");
+    setIsLoadingEntryDetail(true); clearError();
     try {
       const entry = await fetchEntry(id);
       if (!isCurrent(epoch)) return;
       setSelectedEntry(entry); setIsFormOpen(false); setIsEditingEntry(false); setHasUnsavedChanges(false);
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "項目を開けませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.itemFailed));
     } finally { if (isCurrent(epoch)) setIsLoadingEntryDetail(false); }
   }
 
   async function handleUpdateEntry(id: string, payload: VaultEntryUpsertPayload) {
     const epoch = viewEpoch.current;
-    setIsUpdatingEntry(true); setErrorMessage("");
+    setIsUpdatingEntry(true); clearError();
     try {
       const updated = await serialWrite(() => updateEntry(id, payload));
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
@@ -284,14 +299,14 @@ export function App() {
       await refreshEntries();
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "保存できませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.saveFailed));
       throw error;
     } finally { if (isCurrent(epoch)) setIsUpdatingEntry(false); }
   }
 
   async function handleDeleteEntry(id: string) {
     const epoch = viewEpoch.current;
-    setIsDeletingEntry(true); setErrorMessage("");
+    setIsDeletingEntry(true); clearError();
     try {
       await serialWrite(() => deleteEntry(id));
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
@@ -300,7 +315,7 @@ export function App() {
       await refreshEntries();
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "削除できませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.deleteFailed));
       throw error;
     } finally { if (isCurrent(epoch)) setIsDeletingEntry(false); }
   }
@@ -315,7 +330,7 @@ export function App() {
       const entry = await fetchEntry(openId);
       if (isCurrent(epoch)) setSelectedEntry(entry);
     };
-    setIsUpdatingEntry(true); setErrorMessage("");
+    setIsUpdatingEntry(true); clearError();
     // A form left open on this item would save its old group over the new one.
     if (openId) { setIsEditingEntry(false); setHasUnsavedChanges(false); }
     try {
@@ -323,10 +338,10 @@ export function App() {
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
       await reload();
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
-      showNotice(group === null ? "グループから削除しました" : updatedCount ? `「${group}」に${updatedCount}件追加しました` : `すでに「${group}」に入っています`);
+      showNotice(() => group === null ? t.app.removedFromGroup : t.app.addedToGroup(group, updatedCount));
     } catch (error) {
       if (isCurrent(epoch)) {
-        setErrorMessage(error instanceof Error ? error.message : "グループを変更できませんでした");
+        showError(failure(error, (m) => m.groupFailed));
         await reload().catch(() => undefined);
       }
       throw error;
@@ -335,13 +350,13 @@ export function App() {
 
   async function handleGeneratePassword() {
     const epoch = viewEpoch.current;
-    setIsGeneratingPassword(true); setErrorMessage("");
+    setIsGeneratingPassword(true); clearError();
     try {
       const result = await generatePassword({ length: 20, includeUppercase: true, includeLowercase: true, includeNumbers: true, includeSymbols: true });
-      if (!isCurrent(epoch)) throw new Error("保管庫の状態が変わりました");
+      if (!isCurrent(epoch)) throw new VaultSessionChangedError();
       return result.password;
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "パスワードを生成できませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.generateFailed));
       throw error;
     } finally { if (isCurrent(epoch)) setIsGeneratingPassword(false); }
   }
@@ -360,7 +375,7 @@ export function App() {
     setCopyNotice(null);
   }
 
-  function showNotice(text: string) {
+  function showNotice(text: LiveText) {
     window.clearTimeout(copyTimer.current);
     setCopyNotice({ id: ++copyCount.current, text, clearsInMs: null });
     copyTimer.current = window.setTimeout(() => setCopyNotice(null), 3000);
@@ -377,14 +392,22 @@ export function App() {
       window.clearTimeout(copyTimer.current);
       setCopyNotice({
         id: ++copyCount.current,
-        text: `${label}をコピーしました${clearsInMs ? ` · ${clearsInMs / 1000}秒後かロック時に消えます` : ""}`,
+        text: () => t.app.copied(label, clearsInMs ? clearsInMs / 1000 : null),
         clearsInMs
       });
       copyTimer.current = window.setTimeout(() => { if (isCurrent(epoch)) setCopyNotice(null); }, clearsInMs ?? 2000);
     } catch (error) {
-      if (isCurrent(epoch)) setErrorMessage(error instanceof Error ? error.message : "クリップボードへコピーできませんでした");
+      if (isCurrent(epoch)) showError(failure(error, (m) => m.copyFailed));
       throw error;
     }
+  }
+
+  /** Windows runs the drag, so this returns once it is over. It is not a use, as dragging the login ID is not. */
+  async function handleDragPassword(id: string) {
+    const epoch = viewEpoch.current;
+    clearError();
+    try { await dragEntryPassword(id); }
+    catch (error) { if (isCurrent(epoch)) showError(failure(error, (m) => m.dragFailed)); }
   }
 
   function handleDesignModeChange(mode: DesignMode) {
@@ -403,12 +426,12 @@ export function App() {
     if (compact === isCompact) return true;
     if (compact && (isFormOpen || isEditingEntry)) {
       const epoch = viewEpoch.current;
-      if (hasUnsavedChanges && (!await askDiscard("破棄して切り替える", "コンパクト表示に切り替えます") || !isCurrent(epoch))) return false;
+      if (hasUnsavedChanges && (!await askDiscard("compact") || !isCurrent(epoch))) return false;
       setIsFormOpen(false); setIsEditingEntry(false); setHasUnsavedChanges(false);
     }
     try { await windowControls.setCompact(compact); }
     catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "表示を切り替えられませんでした");
+      showError(failure(error, (m) => m.viewFailed));
       return false;
     }
     setIsCompact(compact);
@@ -420,7 +443,7 @@ export function App() {
       await windowControls.setAlwaysOnTop(onTop);
       setIsAlwaysOnTop(onTop);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "最前面の表示を切り替えられませんでした");
+      showError(failure(error, (m) => m.topFailed));
     }
   }
 
@@ -428,7 +451,7 @@ export function App() {
   async function handleOpenCreateForm() {
     if (isFormOpen || isCreatingEntry || isUpdatingEntry || isDeletingEntry || isLoadingEntryDetail) return;
     const epoch = viewEpoch.current;
-    if (hasUnsavedChanges && (!await askDiscard("破棄して作成", "新しい項目を作ります") || !isCurrent(epoch))) return;
+    if (hasUnsavedChanges && (!await askDiscard("create") || !isCurrent(epoch))) return;
     if (!await handleCompactChange(false)) return;
     setHasUnsavedChanges(false);
     setIsEditingEntry(false);
@@ -442,27 +465,27 @@ export function App() {
   }
 
   /** The open entry for the item menu and the shortcuts, or why they cannot use it now. */
-  function selectedForAction(): { entry: VaultEntry } | { refused: string } {
-    if (!statusRef.current?.isUnlocked) return { refused: "保管庫がロックされています" };
-    if (!selectedEntry) return { refused: "先に項目を選んでください" };
-    if (isFormOpen || isEditingEntry) return { refused: "編集を終えてから使えます" };
-    if (isCompact && compactDetailId !== selectedEntry.id) return { refused: "項目を開いてから使えます" };
-    if (isLoadingEntryDetail || isCreatingEntry || isUpdatingEntry || isDeletingEntry) return { refused: "処理が終わってから使えます" };
+  function selectedForAction(): { entry: VaultEntry } | { refused: LiveText } {
+    if (!statusRef.current?.isUnlocked) return { refused: () => t.app.refusedLocked };
+    if (!selectedEntry) return { refused: () => t.app.refusedNothing };
+    if (isFormOpen || isEditingEntry) return { refused: () => t.app.refusedEditing };
+    if (isCompact && compactDetailId !== selectedEntry.id) return { refused: () => t.app.refusedClosed };
+    if (isLoadingEntryDetail || isCreatingEntry || isUpdatingEntry || isDeletingEntry) return { refused: () => t.app.refusedBusy };
     return { entry: selectedEntry };
   }
   function copySelectedLoginId() {
     const selected = selectedForAction();
     if ("refused" in selected) { showNotice(selected.refused); return; }
     const loginId = loginIdOf(selected.entry);
-    if (!loginId) { showNotice("この項目にはログインIDがありません"); return; }
-    void handleCopyToClipboard(loginId, `${selected.entry.serviceName}のログインID`, selected.entry.id).catch(() => undefined);
+    if (!loginId) { showNotice(() => t.app.noValue(t.labels.loginId)); return; }
+    void handleCopyToClipboard(loginId, t.app.valueOf(selected.entry.serviceName, t.labels.loginId), selected.entry.id).catch(() => undefined);
   }
   function copySelectedSecret() {
     const selected = selectedForAction();
     if ("refused" in selected) { showNotice(selected.refused); return; }
     const secret = primarySecretOf(selected.entry);
-    if (!secret.value) { showNotice(`この項目には${secret.label}がありません`); return; }
-    void handleCopyToClipboard(secret.value, `${selected.entry.serviceName}の${secret.label}`, selected.entry.id).catch(() => undefined);
+    if (!secret.value) { showNotice(() => t.app.noValue(secret.label)); return; }
+    void handleCopyToClipboard(secret.value, t.app.valueOf(selected.entry.serviceName, secret.label), selected.entry.id).catch(() => undefined);
   }
   function openSelectedUrl() {
     const selected = selectedForAction();
@@ -500,7 +523,7 @@ export function App() {
   const summon = useRef<(compact: boolean) => void>(() => undefined);
   summon.current = (compact) => {
     if (!statusRef.current?.isUnlocked) {
-      document.querySelector<HTMLInputElement>('input[aria-label="マスターパスワード"]')?.focus();
+      document.querySelector<HTMLInputElement>('.lock-panel input[name="master"]')?.focus();
       return;
     }
     if (maintenanceRequired || isFormOpen || isEditingEntry || document.querySelector("dialog[open], .app-menu-popup, .icon-picker")) return;
@@ -561,12 +584,12 @@ export function App() {
     reveal.done();
   }, [revealCount]);
 
-  // The tray's "設定". The settings open only while the vault is open, as from the ツール menu, so the
+  // The tray's settings item. The settings open only while the vault is open, as from the tools menu, so the
   // lock screen stays in front of them; the desktop has already shown the window.
   const openSettingsFromTray = useRef<() => void>(() => undefined);
   openSettingsFromTray.current = () => {
     if (!statusRef.current?.isUnlocked || maintenanceRequired || document.querySelector("dialog[open], .app-menu-popup, .icon-picker")) return;
-    if (hasUnsavedChanges || isCreatingEntry || isUpdatingEntry || isDeletingEntry) { showNotice("編集を終えてから設定を開いてください"); return; }
+    if (hasUnsavedChanges || isCreatingEntry || isUpdatingEntry || isDeletingEntry) { showNotice(() => t.app.settingsWhileEditing); return; }
     setSettingsOpen(true);
   };
   useEffect(() => {
@@ -576,20 +599,31 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void getDesktopSettings().then((settings) => setCloseToTray(settings.closeToTray), () => undefined);
+    void getDesktopSettings().then(showDesktopSettings, () => undefined);
+    void getLanguage().then((state) => { setLanguageState(state); setLanguage(state.language); }, () => undefined);
   }, []);
+  function showDesktopSettings(settings: DesktopSettingsState) {
+    setCloseToTray(settings.closeToTray);
+    setDragPassword(settings.dragPassword);
+  }
 
-  /** "アプリを終了" quits even with the tray on; only unsaved input is asked about. */
+  async function handleLanguageChange(setting: LanguageSetting) {
+    const state = await changeLanguage(setting);
+    setLanguageState(state);
+    setLanguage(state.language);
+  }
+
+  /** Quitting from the tools menu works even with the tray on; only unsaved input is asked about. */
   async function handleQuit() {
-    if (hasUnsavedChanges && !await askDiscard("破棄して終了", "アプリを終了します")) return;
+    if (hasUnsavedChanges && !await askDiscard("quit")) return;
     try { await quitApp(); }
-    catch (error) { setErrorMessage(error instanceof Error ? error.message : "アプリを終了できませんでした"); }
+    catch (error) { showError(failure(error, (m) => m.quitFailed)); }
   }
 
   async function handleOpenMaintenance(operation: VaultMaintenanceOperation) {
     if (!statusRef.current?.isUnlocked || isCreatingEntry || isUpdatingEntry || isDeletingEntry || isLoadingEntryDetail || isGeneratingPassword) return;
     const epoch = viewEpoch.current;
-    if (hasUnsavedChanges && (!await askDiscard("破棄して続ける", "続けます") || !isCurrent(epoch))) return;
+    if (hasUnsavedChanges && (!await askDiscard("proceed") || !isCurrent(epoch))) return;
     setHasUnsavedChanges(false); setIsFormOpen(false); setIsEditingEntry(false);
     setMaintenanceRequest(operation);
     setMaintenanceOpened(true);
@@ -624,6 +658,8 @@ export function App() {
     onCompactChange={(compact) => { void handleCompactChange(compact); }}
     isAlwaysOnTop={isAlwaysOnTop}
     onAlwaysOnTopChange={(onTop) => { void handleAlwaysOnTopChange(onTop); }}
+    languageSetting={languageState?.setting ?? null}
+    onLanguageChange={(setting) => { void handleLanguageChange(setting).catch((error) => showError(failure(error, (m) => m.languageFailed))); }}
     onOpenSettings={() => setSettingsOpen(true)}
     onMaintenance={handleOpenMaintenance}
     closeToTray={closeToTray}
@@ -636,7 +672,7 @@ export function App() {
         {menu}
         <Tooltip />
         <div className="status-shell">
-          <p role="status">読み込み中…</p>
+          <p role="status">{t.common.loading}</p>
           {errorMessage ? <p className="form-error">{errorMessage}</p> : null}
         </div>
       </main>
@@ -647,7 +683,7 @@ export function App() {
     <main className={`app-shell${isCompact ? " app-shell--compact" : ""}`}>
       {menu}
       <Tooltip />
-      {maintenanceRequired ? <div className="status-shell"><p role="status">前回の変更を確認しています…</p></div> : vaultStatus.isUnlocked && isCompact ? (
+      {maintenanceRequired ? <div className="status-shell"><p role="status">{t.app.reviewing}</p></div> : vaultStatus.isUnlocked && isCompact ? (
         <CompactView key={`compact-${vaultStatus.sessionId}`}
           entries={entries}
           entryIcons={entryIcons}
@@ -666,6 +702,7 @@ export function App() {
           onSetEntryFavorite={(id, favorite) => { void handleSetEntryFavorite(id, favorite); }}
           onDirtyChange={setHasUnsavedChanges}
           onDetailChange={setCompactDetailId}
+          onDragPassword={dragPassword ? handleDragPassword : undefined}
           searchFocusRequest={searchFocusRequest}
         />
       ) : vaultStatus.isUnlocked ? (
@@ -702,6 +739,7 @@ export function App() {
           onCopyToClipboard={handleCopyToClipboard}
           onSetEntryFavorite={(id, favorite) => { void handleSetEntryFavorite(id, favorite); }}
           onOpenUrl={(id) => { void handleOpenUrl(id); }}
+          onDragPassword={dragPassword ? handleDragPassword : undefined}
           searchFocusRequest={searchFocusRequest}
         />
       ) : (
@@ -711,12 +749,12 @@ export function App() {
           legacyVaultFound={vaultStatus.legacyVaultFound}
           isSubmitting={isSubmitting}
           errorMessage={errorMessage}
-          notice={lockNotice}
+          notice={lockNotice?.text()}
           onSubmit={handleVaultSubmit}
         />
       )}
       <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onSaved={showNotice}
-        onDesktopSettings={(settings) => setCloseToTray(settings.closeToTray)} />
+        onDesktopSettings={showDesktopSettings} language={languageState} onLanguageChange={handleLanguageChange} />
       <ConfirmHost />
       <VaultMaintenance status={vaultStatus} requested={maintenanceRequest} opened={maintenanceOpened || maintenanceRequired} onClose={() => setMaintenanceOpened(false)} />
       {unlockVeil && <div className="unlock-veil" aria-hidden="true"

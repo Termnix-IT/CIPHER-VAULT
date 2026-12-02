@@ -97,7 +97,7 @@ export type AutoLockMinutes = (typeof AUTO_LOCK_MINUTES)[number] | null;
 export type AutoLockPayload = { autoLockMinutes: AutoLockMinutes };
 /** The system-wide shortcut that brings the window forward, as "Ctrl+Alt+Space"; null when off. */
 export type GlobalShortcutPayload = { shortcut: string | null; summonCompact: boolean };
-/** registered is false when Windows refused the saved shortcut, for example because another app holds it. */
+/** error is a code of error-codes.json. registered is false when Windows refused the saved shortcut, for example because another app holds it. */
 export type GlobalShortcutState = GlobalShortcutPayload & { registered: boolean; error: string | null };
 /** The tray and sign-in start. autostart is the requested state of the Windows sign-in entry. */
 export type DesktopSettingsPayload = { closeToTray: boolean; trayNotice: boolean; autostart: boolean };
@@ -105,7 +105,15 @@ export type DesktopSettingsPayload = { closeToTray: boolean; trayNotice: boolean
  * available is false on a test or development folder, where the app may not register itself.
  * blocked is true when the user turned the entry off in Windows (Task Manager or Settings).
  */
-export type DesktopSettingsState = Omit<DesktopSettingsPayload, "autostart"> & { autostart: { available: boolean; enabled: boolean; blocked: boolean } };
+export type DesktopSettingsState = Omit<DesktopSettingsPayload, "autostart"> & {
+  autostart: { available: boolean; enabled: boolean; blocked: boolean };
+  /** Whether a login's password can be dragged into another app. Off until the user turns it on. */
+  dragPassword: boolean;
+};
+export type Language = "ja" | "en";
+export type LanguageSetting = "auto" | Language;
+/** language is what the setting means now; system is what "auto" means on this PC. */
+export type LanguageState = { setting: LanguageSetting; language: Language; system: Language };
 
 export type VaultStatus = VaultSessionState & {
   isConfigured: boolean;
@@ -185,6 +193,13 @@ export type PasswordManagerDesktopApi = {
   setGlobalShortcut: (payload: GlobalShortcutPayload, sessionId: string) => Promise<GlobalShortcutState>;
   getDesktopSettings: () => Promise<DesktopSettingsState>;
   setDesktopSettings: (payload: DesktopSettingsPayload, sessionId: string) => Promise<DesktopSettingsState>;
+  setPasswordDrag: (enabled: boolean, sessionId: string) => Promise<DesktopSettingsState>;
+  /** Drags a login's password into another app. Resolves once the drag is over, true if a window took it. */
+  dragEntryPassword: (id: string, sessionId: string) => Promise<boolean>;
+  /** The language when the page was loaded, for the first drawing. */
+  initialLanguage: Language;
+  getLanguage: () => Promise<LanguageState>;
+  setLanguage: (setting: LanguageSetting) => Promise<LanguageState>;
   /** Quits the app completely, unlike closing the window while the tray setting is on. */
   quitApp: () => Promise<void>;
   generatePassword: (options: PasswordGenerationOptions, sessionId: string) => Promise<PasswordGenerationResult>;
@@ -216,5 +231,6 @@ export type AppUpdateState = {
   latestVersion?: string;
   releaseNotes?: string;
   progress?: number;
-  message?: string;
+  /** A code of error-codes.json. */
+  errorCode?: string;
 };

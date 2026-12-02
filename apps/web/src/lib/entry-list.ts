@@ -1,12 +1,14 @@
 // Ordering, search and the values of each kind of entry, shared by the normal list and the compact view.
 import type { VaultEntry, VaultEntrySummary, VaultEntryType } from "@password-manager/shared/types";
+import { t } from "./i18n";
 
 export type SortOrder = "name" | "updated" | "used";
 
 export function entryTypeLabel(type?: VaultEntryType) {
-  return type === "apiKey" ? "APIキー" : type === "creditCard" ? "クレジットカード" : type === "financial" ? "銀行/証券" : "ログイン";
+  return t.types.label[type ?? "login"];
 }
 export const entryType = (entry: VaultEntrySummary): VaultEntryType => entry.type ?? "login";
+// The order of names is the same in every display language, so changing it never moves the list.
 export const byName = (a: VaultEntrySummary, b: VaultEntrySummary) => a.serviceName.localeCompare(b.serviceName, "ja", { numeric: true, sensitivity: "base" });
 export const byUpdated = (a: VaultEntrySummary, b: VaultEntrySummary) => b.updatedAt.localeCompare(a.updatedAt) || byName(a, b);
 /** Most recently used first; entries never used follow in name order. */
@@ -31,8 +33,8 @@ export function loginIdOf(entry: VaultEntry): string | null {
 
 /** The secret a sign-in needs most: the password, an API key, or a card number. */
 export function primarySecretOf(entry: VaultEntry): { value: string; label: string } {
-  return entry.type === "apiKey" ? { value: entry.apiKey.key, label: "キー" }
-    : entry.type === "creditCard" ? { value: entry.card.number, label: "カード番号" }
-    : entry.type === "financial" ? { value: entry.financial.loginPassword, label: "ログインパスワード" }
-    : { value: entry.password, label: "パスワード" };
+  return entry.type === "apiKey" ? { value: entry.apiKey.key, label: t.labels.key }
+    : entry.type === "creditCard" ? { value: entry.card.number, label: t.labels.cardNumber }
+    : entry.type === "financial" ? { value: entry.financial.loginPassword, label: t.labels.loginPassword }
+    : { value: entry.password, label: t.labels.password };
 }

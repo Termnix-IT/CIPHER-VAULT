@@ -6,7 +6,7 @@
 
 // The names in a file's header are the ones its AAD is built from.
 use crate::crypto::{self, BACKUP_KDF as KDF, CIPHER, Secret};
-use crate::error::{Result, VaultError};
+use crate::error::{ErrorKind, Result, VaultError};
 use crate::input::{self, BACKUP_FILE_BYTES, BACKUP_PLAINTEXT_BYTES, MAX_ENTRIES};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -14,8 +14,6 @@ use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use zeroize::Zeroizing;
 
-const UNSUPPORTED: &str = "未対応または破損したバックアップファイルです";
-const WRONG_PASSPHRASE: &str = "パスフレーズが違うか、バックアップファイルが破損しています";
 /// The first version whose entries may carry a list icon.
 const ICON_VERSION: u64 = 4;
 /// The first version whose entries may carry favorites and last-use dates.
@@ -68,7 +66,7 @@ pub fn parse(content: &str) -> Result<Envelope> {
         };
         (parsed.data.len() <= BACKUP_PLAINTEXT_BYTES).then_some(parsed)
     };
-    parse().ok_or_else(|| VaultError::bad_request(UNSUPPORTED))
+    parse().ok_or_else(|| VaultError::bad_request(ErrorKind::BackupUnsupported))
 }
 
 /// validateBackupEntries for one login: all eleven fields, an id of 36 hex digits and dashes,
@@ -139,13 +137,13 @@ pub fn decode(envelope: &Envelope, key: &[u8]) -> Result<Vec<Value>> {
             _ => None,
         }
     };
-    decode().ok_or_else(|| VaultError::bad_request(WRONG_PASSPHRASE))
+    decode().ok_or_else(|| VaultError::bad_request(ErrorKind::BackupWrongPassphrase))
 }
 
 /// encodeVaultBackup: the lowest version that can hold the entries.
 pub fn encode(entries: Vec<Value>, key: &Secret, salt: &[u8], iv: &[u8]) -> Result<String> {
     if !validate_entries(&entries) {
-        return Err(VaultError::bad_request("バックアップの項目が正しくありません"));
+        return Err(VaultError::bad_request(ErrorKind::BackupEntriesInvalid));
     }
     let kinds: Vec<&str> = entries.iter().filter_map(|entry| entry["type"].as_str()).collect();
     let version = if entries.iter().any(|entry| entry.get("favorite").is_some() || entry.get("lastUsedAt").is_some()) {
@@ -159,11 +157,11 @@ pub fn encode(entries: Vec<Value>, key: &Secret, salt: &[u8], iv: &[u8]) -> Resu
     } else {
         1
     };
-    let plaintext = Zeroizing::new(serde_json::to_vec(&json!({ "version": version, "entries": entries })).map_err(|_| VaultError::bad_request("バックアップの項目が正しくありません"))?);
+    let plaintext = Zeroizing::new(serde_json::to_vec(&json!({ "version": version, "entries": entries })).map_err(|_| VaultError::bad_request(ErrorKind::BackupEntriesInvalid))?);
     if plaintext.len() > BACKUP_PLAINTEXT_BYTES {
-        return Err(VaultError::bad_request("バックアップ可能な容量を超えています（内容は11 MiBまで）"));
+        return Err(VaultError::bad_request(ErrorKind::BackupCapacityExceeded));
     }
-    let (ciphertext, tag) = crypto::seal_backup(key, iv, &plaintext, version).map_err(|_| VaultError::new(500, "バックアップを暗号化できませんでした"))?;
+    let (ciphertext, tag) = crypto::seal_backup(key, iv, &plaintext, version).map_err(|_| VaultError::new(500, ErrorKind::BackupEncryptionFailed))?;
     Ok(json!({
         "format": "CIPHER-VAULT", "version": version, "kdf": KDF, "cipher": CIPHER, "salt": STANDARD.encode(salt),
         "iv": STANDARD.encode(iv), "tag": STANDARD.encode(tag), "data": STANDARD.encode(ciphertext)
@@ -213,10 +211,10 @@ mod tests {
         let key = key();
         let content = encode(vec![login("11111111-1111-4111-8111-111111111111")], &key, &[7; 16], &[9; 12]).unwrap();
         for damaged in ["", "[]", "{\"version\":6}", &content.replace("CIPHER-VAULT", "OTHER"), &content.replace("\"cipher\"", "\"extra\":1,\"cipher\"")] {
-            assert_eq!(parse(damaged).err(), Some(VaultError::bad_request(UNSUPPORTED)), "{damaged}");
+            assert_eq!(parse(damaged).err(), Some(VaultError::bad_request(ErrorKind::BackupUnsupported)), "{damaged}");
         }
         let wrong = crypto::derive_strong_key(b"synthetic-other-passphrase", &[7; 16]).unwrap();
-        assert_eq!(decode(&parse(&content).unwrap(), &wrong).err(), Some(VaultError::bad_request(WRONG_PASSPHRASE)));
+        assert_eq!(decode(&parse(&content).unwrap(), &wrong).err(), Some(VaultError::bad_request(ErrorKind::BackupWrongPassphrase)));
     }
 
     #[test]
@@ -251,6 +249,6 @@ mod tests {
             "format": "CIPHER-VAULT", "version": ICON_VERSION, "kdf": KDF, "cipher": CIPHER,
             "salt": STANDARD.encode([3; 16]), "iv": STANDARD.encode(iv), "tag": STANDARD.encode(tag), "data": STANDARD.encode(data),
         }).to_string();
-        assert_eq!(decode(&parse(&content).unwrap(), &key), Err(VaultError::bad_request(WRONG_PASSPHRASE)));
+        assert_eq!(decode(&parse(&content).unwrap(), &key), Err(VaultError::bad_request(ErrorKind::BackupWrongPassphrase)));
     }
 }

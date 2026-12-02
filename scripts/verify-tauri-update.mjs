@@ -28,7 +28,7 @@ const PUBLISHER = "Termnix-IT";
 const OLD_VERSION = "0.0.1", NEW_VERSION = "0.0.2";
 const PASSWORD = "synthetic-update-check-password";
 const KEY_PASSWORD = "synthetic-update-signing-password";
-const FAILED = "更新処理に失敗しました。通信環境と公開済みの更新ファイルを確認して、再試行してください。";
+const FAILED = "updateFailed";
 const NOTES = "Synthetic release notes for the update check.";
 const PORT = 9361;
 const settle = (page, expression) => page.evaluate(`Promise.resolve().then(() => ${expression}).then((value) => ({ value }), (error) => ({ error: String(error?.message ?? error) }))`);
@@ -52,6 +52,8 @@ const settings = {
   CIPHER_VAULT_E2E_DOWNLOADS: path.join(base, "downloads")
 };
 mkdirSync(settings.CIPHER_VAULT_DATA_DIR);
+// The texts looked for below are Japanese, whatever the language of the Windows that runs the check.
+writeFileSync(path.join(settings.CIPHER_VAULT_DATA_DIR, "window-prefs.json"), JSON.stringify({ language: "ja" }));
 mkdirSync(settings.CIPHER_VAULT_E2E_DOWNLOADS);
 // Passed as arguments only: the installer restarts the app with its arguments, not its environment.
 const argumentsFor = (extra = {}) => Object.entries({ ...settings, ...extra }).map(([name, value]) => `--e2e-env=${name}=${value}`);
@@ -163,7 +165,7 @@ try {
   result.wrongSignature = await downloadFrom(app.page, { manifest: manifest(NEW_VERSION, newer.setup, older.signature), setup: newer.setup });
   assert.deepEqual(result.wrongSignature, {
     available: { status: "available", currentVersion: OLD_VERSION, latestVersion: NEW_VERSION, releaseNotes: NOTES },
-    after: { status: "error", currentVersion: OLD_VERSION, latestVersion: NEW_VERSION, releaseNotes: NOTES, progress: 100, message: FAILED }
+    after: { status: "error", currentVersion: OLD_VERSION, latestVersion: NEW_VERSION, releaseNotes: NOTES, progress: 100, errorCode: FAILED }
   });
 
   const signed = { manifest: manifest(NEW_VERSION, newer.setup, newer.signature), setup: newer.setup };

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { VaultEntrySummary } from "@password-manager/shared/types";
+import { t } from "../lib/i18n";
 import { ChevronIcon } from "./Icons";
 
 const VIEWPORT_MARGIN = 8;
@@ -74,25 +75,25 @@ export function EntryContextMenu({ entry, x, y, groupNames, onAddToGroup, onNewG
     items[next]?.focus();
   }
 
-  return <div className="app-menu-popup entry-menu" ref={menu} role="menu" aria-label={`${entry.serviceName}の操作`}
+  return <div className="app-menu-popup entry-menu" ref={menu} role="menu" aria-label={t.entryMenu.label(entry.serviceName)}
     onKeyDown={moveFocus} onContextMenu={(event) => event.preventDefault()}>
     <button type="button" className="app-menu-item entry-menu-add" ref={addButton} role="menuitem" aria-haspopup="true" aria-expanded={expanded}
       onClick={() => setExpanded((current) => !current)}>
-      <span className="entry-menu-label">グループへ追加</span><ChevronIcon />
+      <span className="entry-menu-label">{t.entryMenu.addToGroup}</span><ChevronIcon />
     </button>
-    {expanded && <div className="entry-menu-groups" role="group" aria-label="追加先のグループ">
+    {expanded && <div className="entry-menu-groups" role="group" aria-label={t.entryMenu.targets}>
       {groupNames.map((name) => <button type="button" className="app-menu-item" key={name} role="menuitemradio" aria-checked={name === entry.group}
         onClick={() => run(() => { if (name !== entry.group) onAddToGroup(name); })}>
         <span className="app-menu-check" aria-hidden="true">{name === entry.group ? "✓" : ""}</span><span className="entry-menu-label">{name}</span>
       </button>)}
       <button type="button" className="app-menu-item" role="menuitem" onClick={() => run(onNewGroup)}>
-        <span className="app-menu-check" aria-hidden="true" /><span className="entry-menu-label">新しいグループ…</span>
+        <span className="app-menu-check" aria-hidden="true" /><span className="entry-menu-label">{t.entryMenu.newGroup}</span>
       </button>
     </div>}
-    <button type="button" className="app-menu-item" role="menuitem" disabled={!entry.group} onClick={() => run(onRemoveFromGroup)}>グループから削除</button>
-    <button type="button" className="app-menu-item" role="menuitem" onClick={() => { onClose(false); onChangeIcon(); }}>アイコンを変更…</button>
-    <button type="button" className="app-menu-item" role="menuitem" onClick={() => run(onToggleFavorite)}>{entry.favorite ? "お気に入りから外す" : "お気に入りに追加"}</button>
+    <button type="button" className="app-menu-item" role="menuitem" disabled={!entry.group} onClick={() => run(onRemoveFromGroup)}>{t.entryMenu.removeFromGroup}</button>
+    <button type="button" className="app-menu-item" role="menuitem" onClick={() => { onClose(false); onChangeIcon(); }}>{t.entryMenu.changeIcon}</button>
+    <button type="button" className="app-menu-item" role="menuitem" onClick={() => run(onToggleFavorite)}>{entry.favorite ? t.common.removeFavorite : t.common.addFavorite}</button>
     <hr className="app-menu-separator" />
-    <button type="button" className="app-menu-item entry-menu-delete" role="menuitem" onClick={() => run(onDelete)}>項目削除</button>
+    <button type="button" className="app-menu-item entry-menu-delete" role="menuitem" onClick={() => run(onDelete)}>{t.entryMenu.delete}</button>
   </div>;
 }

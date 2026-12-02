@@ -13,7 +13,7 @@ mod recovery_check;
 mod replacement;
 pub(crate) mod state_files;
 
-use crate::error::{Result, VaultError};
+use crate::error::{ErrorKind, Result, VaultError};
 use crate::files::{self, FileCheckFailed};
 use crate::input::{self, js_length};
 use crate::selection::{self, is_vault_uuid};
@@ -24,7 +24,6 @@ use std::path::Path;
 pub use common::create;
 pub use replacement::{Start, replace};
 
-const INVALID_REQUEST: &str = "操作・パスワード・確認入力・バックアップ用パスフレーズを確認してください";
 const MIN_NEW_PASSWORD_LENGTH: usize = 12;
 
 /// The outcome codes of the TypeScript migration modules, as far as the screen can tell them
@@ -115,11 +114,11 @@ pub fn same<T: PartialEq>(actual: &T, expected: &T) -> Outcome<()> {
 pub fn translate(stop: Stop) -> VaultError {
     match stop {
         Stop::Error(error) => error,
-        Stop::Code(Code::Authentication) => VaultError::new(401, "パスワードが正しくないか、保管庫の認証に失敗しました"),
-        Stop::Code(Code::Invalid) => VaultError::bad_request("入力内容を確認してください"),
-        Stop::Code(Code::Capacity) => VaultError::too_large("移行・復旧に対応する容量を超えています"),
-        Stop::Code(Code::Busy) => VaultError::conflict("処理が取り消されたか、別の処理が進行中です"),
-        Stop::Code(Code::Failed) => VaultError::new(503, "保管庫の検証または切り替えを完了できませんでした。元のファイルを保持し、状態を確認してください"),
+        Stop::Code(Code::Authentication) => VaultError::new(401, ErrorKind::MaintenanceAuthenticationFailed),
+        Stop::Code(Code::Invalid) => VaultError::bad_request(ErrorKind::MaintenanceInputInvalid),
+        Stop::Code(Code::Capacity) => VaultError::too_large(ErrorKind::MaintenanceCapacityExceeded),
+        Stop::Code(Code::Busy) => VaultError::conflict(ErrorKind::MaintenanceBusy),
+        Stop::Code(Code::Failed) => VaultError::new(503, ErrorKind::MaintenanceFailed),
     }
 }
 
@@ -190,7 +189,7 @@ pub struct Request {
 /// parse in vault-maintenance-service.ts. Too large a field keeps its own message; anything else
 /// answers with one message, so the screen learns nothing about which field was wrong.
 pub fn parse(value: Option<&Value>) -> Result<Request> {
-    let invalid = || VaultError::bad_request(INVALID_REQUEST);
+    let invalid = || VaultError::bad_request(ErrorKind::MaintenanceRequestInvalid);
     let pass_large = |error: VaultError| if error.status == 413 { error } else { invalid() };
     const FIELDS: [&str; 7] = ["operation", "masterPassword", "newMasterPassword", "confirmNewMasterPassword", "backupPassphrase", "confirmBackupPassphrase", "confirmation"];
     let input: &Map<String, Value> = value.and_then(Value::as_object).ok_or_else(invalid)?;

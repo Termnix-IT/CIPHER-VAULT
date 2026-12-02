@@ -1,9 +1,10 @@
 import type {
-  AutoLockPayload, BackupExportPayload, DesktopSettingsPayload, GlobalShortcutPayload, BackupRestorePayload, BackupFile, EntriesGroupPayload, EntryIcon, SecurityAudit,
+  AutoLockPayload, BackupExportPayload, DesktopSettingsPayload, GlobalShortcutPayload, BackupRestorePayload, BackupFile, EntriesGroupPayload, EntryIcon, LanguageSetting, SecurityAudit,
   PasswordGenerationOptions, PasswordGenerationResult, PasswordManagerDesktopApi,
   VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload,
   VaultSetupPayload, VaultStatus, VaultUnlockPayload, VaultMaintenancePayload
 } from "@password-manager/shared/types";
+import { AppError } from "./i18n/errors";
 import { VaultClientSession, VaultSessionChangedError } from "./vault-client-session";
 
 const session = new VaultClientSession();
@@ -12,7 +13,7 @@ const session = new VaultClientSession();
 // Without it the screen has no vault to talk to.
 function desktop(): PasswordManagerDesktopApi {
   const api = typeof window === "undefined" ? undefined : window.passwordManager;
-  if (!api) throw new Error("CIPHER VAULTのアプリから開いてください");
+  if (!api) throw new AppError("openInApp");
   return api;
 }
 
@@ -21,7 +22,7 @@ async function readStatus() {
   try {
     return await Promise.race([
       desktop().fetchVaultStatus(),
-      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("保管庫の状態を確認できませんでした")), 5000); })
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new AppError("statusUnavailable")), 5000); })
     ]);
   } finally { clearTimeout(timer); }
 }
@@ -139,6 +140,20 @@ export function getDesktopSettings() {
 }
 export function setDesktopSettings(payload: DesktopSettingsPayload) {
   return run((id) => desktop().setDesktopSettings(payload, id));
+}
+export function setPasswordDrag(enabled: boolean) {
+  return run((id) => desktop().setPasswordDrag(enabled, id));
+}
+/** The display language is not vault data, so it can be read and changed while locked. */
+export function getLanguage() {
+  return desktop().getLanguage();
+}
+export function changeLanguage(setting: LanguageSetting) {
+  return desktop().setLanguage(setting);
+}
+/** Returns once the drag is over, with whether another window took the password. */
+export function dragEntryPassword(entryId: string) {
+  return run((id) => desktop().dragEntryPassword(entryId, id));
 }
 /** Quits the app completely. Like closing the window, it needs no session. */
 export function quitApp() {

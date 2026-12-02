@@ -14,9 +14,15 @@ mod backup_download;
 mod clipboard;
 mod data_directory;
 mod electron_guard;
+// The e2e build has no browser, save dialog or WebView2 policy check, and so not all of their texts.
+#[cfg_attr(feature = "e2e", allow(dead_code))]
+mod errors;
 mod external_url;
 mod global_hotkey;
+#[cfg_attr(feature = "e2e", allow(dead_code))]
+mod i18n;
 mod os_events;
+mod password_drag;
 mod single_instance;
 mod tray;
 mod updates;
@@ -27,16 +33,18 @@ mod window_prefs;
 #[cfg(not(feature = "e2e"))]
 mod windows_clipboard;
 
-use cipher_vault_core::error::VaultError;
 use cipher_vault_core::{LockReason, Vault};
 use clipboard::ExpiringClipboard;
-use global_hotkey::{Hotkey, HotkeyError, HotkeyListener};
+use errors::DesktopError;
+use global_hotkey::{Hotkey, HotkeyListener};
+use i18n::{CurrentLanguage, Language, LanguageSetting};
 use os_events::{OsEvent, PowerGuard};
+use password_drag::PasswordDrag;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tray::{Tray, TrayCommand};
+use tray::{Tray, TrayCommand, TrayState};
 use std::time::{Duration, Instant};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -56,7 +64,6 @@ const QUIT_WAIT: Duration = Duration::from_millis(1500);
 const CLEAR_WAIT: Duration = Duration::from_millis(1000);
 /// How long a window in the tray may stay hidden without an icon to bring it back.
 const TRAY_MISSING_WAIT: Duration = Duration::from_secs(10);
-const QUITTING: &str = "アプリを終了しています";
 
 /// Tells the screen that the vault's state changed, so it reads the state at once instead of at its
 /// next poll. A hidden window polls slowly or not at all, and must not keep an entry after a lock.
@@ -67,6 +74,8 @@ const STATE_CHANGED: &str = "window.dispatchEvent(new Event('cipher-vault-state'
 struct Desktop {
     vault: Shared,
     clipboard: ExpiringClipboard,
+    drag: PasswordDrag,
+    language: CurrentLanguage,
     power: PowerGuard,
     quitting: AtomicBool,
     /// The state last shown by the tray icon and announced to the screen.
@@ -82,10 +91,14 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn new(vault: Shared) -> Self {
+    fn new(vault: Shared, prefs: &WindowPrefs) -> Self {
+        let drag = PasswordDrag::default();
+        drag.set_enabled(prefs.drag_password);
         Self {
             vault,
             clipboard: ExpiringClipboard::new(clipboard_port()),
+            drag,
+            language: CurrentLanguage::new(prefs.language.language()),
             power: PowerGuard::default(),
             quitting: AtomicBool::new(false),
             reported_unlocked: AtomicBool::new(false),
@@ -102,6 +115,7 @@ impl Desktop {
     fn lock_and_clear(&self, reason: LockReason) {
         trace(&format!("vault-locked {}", reason.as_str()));
         self.vault.lock_for(reason);
+        self.drag.cancel();
         self.clipboard.clear_owned();
         self.report_state();
     }
@@ -121,6 +135,7 @@ impl Desktop {
         trace(&format!("quit-requested {source}"));
         // From here on, closing the window quits rather than going to the tray.
         self.quitting.store(true, Ordering::SeqCst);
+        self.drag.cancel();
         if let Some(app) = self.app.get() {
             app.exit(0);
         }
@@ -134,15 +149,19 @@ impl Desktop {
             return;
         }
         trace(&format!("tray-state {}", if unlocked { "unlocked" } else { "locked" }));
-        if let Ok(tray) = self.tray.lock()
-            && let Some(tray) = tray.as_ref()
-        {
-            tray.refresh_state();
-        }
+        self.refresh_tray();
         // A screen that was not told keeps what it shows, so the next watch tells it again.
         let told = self.app.get().and_then(|app| app.get_webview_window("main")).is_some_and(|window| window.eval(STATE_CHANGED).is_ok());
         if !told {
             self.reported_unlocked.store(!unlocked, Ordering::SeqCst);
+        }
+    }
+
+    fn refresh_tray(&self) {
+        if let Ok(tray) = self.tray.lock()
+            && let Some(tray) = tray.as_ref()
+        {
+            tray.refresh_state();
         }
     }
 
@@ -179,7 +198,7 @@ impl Desktop {
     /// assertAvailable in desktop-main.ts. The core calls it where the Electron handlers did.
     fn assert_available(&self) -> cipher_vault_core::error::Result<()> {
         if self.quitting.load(Ordering::SeqCst) {
-            return Err(VaultError::new(503, QUITTING));
+            return Err(DesktopError::Quitting.vault_error(503));
         }
         let result = self.power.check(os_events::session_is_locked());
         // A lock found here had no notification, so nothing has locked the vault yet. Only the key
@@ -189,7 +208,7 @@ impl Desktop {
             self.vault.lock_for(LockReason::ScreenLock);
             trace("vault-locked screen-lock");
         }
-        result.map_err(|message| VaultError::new(423, message))
+        result.map_err(|error| error.vault_error(423))
     }
 
     /// The key and the copy expire here even if the page hangs, so expiry never depends on polling.
@@ -244,43 +263,44 @@ pub(crate) fn trace(_event: &str) {
 }
 
 /// Runs a vault call off the async runtime, since unlocking derives a key for about a second. The
-/// screen sees only the message, as the Electron preload passes it on.
-async fn run(vault: State<'_, Shared>, action: impl FnOnce(&Vault) -> cipher_vault_core::error::Result<Value> + Send + 'static) -> Result<Value, String> {
+/// screen translates the returned code and parameters.
+async fn run(vault: State<'_, Shared>, action: impl FnOnce(&Vault) -> cipher_vault_core::error::Result<Value> + Send + 'static) -> Result<Value, Value> {
     let vault = Arc::clone(&vault);
     tauri::async_runtime::spawn_blocking(move || action(&vault))
         .await
-        .map_err(|_| "処理に失敗しました".to_string())?
-        .map_err(|error| error.message)
+        .map_err(|_| DesktopError::OperationFailed.to_json())?
+        .map_err(|error| error.to_json())
 }
 
 // The arguments follow the Electron preload. They stay JSON values that the core checks itself, so
 // a missing or malformed argument gets the same answer as in the Electron app.
 #[tauri::command]
-async fn vault_status(vault: State<'_, Shared>) -> Result<Value, String> {
+async fn vault_status(vault: State<'_, Shared>) -> Result<Value, Value> {
     run(vault, |vault| vault.status()).await
 }
 
 #[tauri::command]
-async fn vault_activity(vault: State<'_, Shared>, session_id: Option<Value>) -> Result<Value, String> {
+async fn vault_activity(vault: State<'_, Shared>, session_id: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.record_activity(session_id.as_ref())).await
 }
 
 #[tauri::command]
-async fn vault_setup(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn vault_setup(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.setup(session_id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
-async fn vault_unlock(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn vault_unlock(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.unlock(session_id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
-async fn vault_lock(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>) -> Result<Value, String> {
+async fn vault_lock(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>) -> Result<Value, Value> {
     let desktop = Arc::clone(&desktop);
     run(vault, move |vault| {
         trace("vault-locked manual");
         let status = vault.lock(session_id.as_ref())?;
+        desktop.drag.cancel();
         desktop.clipboard.clear_owned();
         desktop.report_state();
         Ok(status)
@@ -290,11 +310,15 @@ async fn vault_lock(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>,
 
 /// clipboard:writeText. The text is wiped from this copy of the request once it is written.
 #[tauri::command]
-async fn clipboard_write(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, mut value: Option<Value>) -> Result<Value, String> {
+async fn clipboard_write(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, mut value: Option<Value>) -> Result<Value, Value> {
     let desktop = Arc::clone(&desktop);
     run(vault, move |vault| {
         let result = vault.copy_text(session_id.as_ref(), value.as_ref(), |text, current| {
-            desktop.clipboard.copy(text, || current().map_err(|error| error.message)).map_err(|message| VaultError::new(500, message))
+            desktop.clipboard.copy(text, current).map_err(|mut error| {
+                // Clipboard callback failures have always reached the IPC boundary as 500.
+                error.status = 500;
+                error
+            })
         });
         if let Some(Value::String(text)) = &mut value {
             text.zeroize();
@@ -306,48 +330,48 @@ async fn clipboard_write(vault: State<'_, Shared>, desktop: State<'_, SharedDesk
 
 /// Migration, rekey, reset to an empty v2 vault, and recovery of a switch that stopped.
 #[tauri::command]
-async fn vault_maintenance(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn vault_maintenance(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.run_maintenance(session_id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
-async fn entries_list(vault: State<'_, Shared>, session_id: Option<Value>) -> Result<Value, String> {
+async fn entries_list(vault: State<'_, Shared>, session_id: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.list_entries(session_id.as_ref())).await
 }
 
 #[tauri::command]
-async fn entries_get(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>) -> Result<Value, String> {
+async fn entries_get(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.get_entry(session_id.as_ref(), id.as_ref())).await
 }
 
 #[tauri::command]
-async fn entries_create(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn entries_create(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.create_entry(session_id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
-async fn entries_update(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn entries_update(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.update_entry(session_id.as_ref(), id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
-async fn entries_delete(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>) -> Result<Value, String> {
+async fn entries_delete(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.delete_entry(session_id.as_ref(), id.as_ref())).await
 }
 
 #[tauri::command]
-async fn entries_set_group(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn entries_set_group(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.set_entries_group(session_id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
-async fn entry_icon_set(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>, icon: Option<Value>) -> Result<Value, String> {
+async fn entry_icon_set(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>, icon: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.set_entry_icon(session_id.as_ref(), id.as_ref(), icon.as_ref())).await
 }
 
 /// The auto-lock time the user chose. The core keeps it beside the vault and applies it at once.
 #[tauri::command]
-async fn settings_auto_lock_set(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn settings_auto_lock_set(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.set_auto_lock(session_id.as_ref(), payload.as_ref())).await
 }
 
@@ -355,32 +379,29 @@ struct WindowPreferences {
     directory: PathBuf,
     prefs: WindowPrefs,
     listener: Option<HotkeyListener>,
-    registration_error: Option<&'static str>,
+    registration_error: Option<DesktopError>,
     autostart: autostart::Autostart,
 }
 
-const DESKTOP_SETTINGS_INVALID: &str = "タスクトレイと起動の設定が正しくありません";
-
 impl WindowPreferences {
-    fn start(directory: PathBuf, app: &AppHandle, autostart: autostart::Autostart) -> Self {
-        let prefs = WindowPrefs::load(&directory);
+    fn start(directory: PathBuf, prefs: WindowPrefs, app: &AppHandle, autostart: autostart::Autostart) -> Self {
         let app = app.clone();
         let listener = HotkeyListener::start(Box::new(move || queue_summon(&app))).ok();
         let registration_error = match (&listener, prefs.global_shortcut) {
             (Some(listener), Some(hotkey)) => listener.set(Some(hotkey)).err(),
-            (None, _) => Some(HotkeyError::Failed),
+            (None, _) => Some(DesktopError::ShortcutRegistrationFailed),
             _ => None,
-        }.map(|error| error.message());
+        };
         Self { directory, prefs, listener, registration_error, autostart }
     }
 
     fn desktop_status(&self) -> Value {
-        json!({ "closeToTray": self.prefs.close_to_tray, "trayNotice": self.prefs.tray_notice, "autostart": self.autostart.status() })
+        json!({ "closeToTray": self.prefs.close_to_tray, "trayNotice": self.prefs.tray_notice, "dragPassword": self.prefs.drag_password, "autostart": self.autostart.status() })
     }
 
     /// Sign-in start is changed first, since the registry may refuse; a settings file that cannot be
     /// saved then puts the entry back as it was.
-    fn set_desktop(&mut self, close_to_tray: bool, tray_notice: bool, start_at_sign_in: bool) -> Result<Value, String> {
+    fn set_desktop(&mut self, close_to_tray: bool, tray_notice: bool, start_at_sign_in: bool) -> Result<Value, DesktopError> {
         // The entry as it was, so a failure puts back even an entry left by another copy of the app.
         let before = self.autostart.snapshot();
         self.autostart.set(start_at_sign_in)?;
@@ -394,24 +415,42 @@ impl WindowPreferences {
         Ok(self.desktop_status())
     }
 
+    fn set_password_drag(&mut self, enabled: bool) -> Result<Value, DesktopError> {
+        let previous = std::mem::replace(&mut self.prefs.drag_password, enabled);
+        if let Err(error) = self.prefs.save(&self.directory) {
+            self.prefs.drag_password = previous;
+            return Err(error);
+        }
+        Ok(self.desktop_status())
+    }
+
+    fn set_language(&mut self, language: LanguageSetting) -> Result<Value, DesktopError> {
+        let previous = std::mem::replace(&mut self.prefs.language, language);
+        if let Err(error) = self.prefs.save(&self.directory) {
+            self.prefs.language = previous;
+            return Err(error);
+        }
+        Ok(language.status())
+    }
+
     fn shortcut_status(&self) -> Value {
         let shortcut = self.prefs.global_shortcut;
         let registered = self.listener.as_ref().zip(shortcut).is_some_and(|(listener, hotkey)| listener.registered(hotkey));
-        let error = self.registration_error.or_else(|| (shortcut.is_some() && !registered).then(|| HotkeyError::Failed.message()));
+        let error = self.registration_error.or_else(|| (shortcut.is_some() && !registered).then_some(DesktopError::ShortcutRegistrationFailed));
         json!({
             "shortcut": shortcut.map(|hotkey| hotkey.to_string()),
             "summonCompact": self.prefs.summon_compact,
             "registered": registered,
-            "error": error,
+            "error": error.map(DesktopError::code),
         })
     }
 
-    fn set_shortcut(&mut self, shortcut: Option<Hotkey>, summon_compact: bool) -> Result<Value, String> {
+    fn set_shortcut(&mut self, shortcut: Option<Hotkey>, summon_compact: bool) -> Result<Value, DesktopError> {
         if let Some(listener) = &self.listener {
-            listener.set(shortcut).map_err(|error| error.message())?;
+            listener.set(shortcut)?;
             self.registration_error = None;
         } else if shortcut.is_some() {
-            return Err(HotkeyError::Failed.message().into());
+            return Err(DesktopError::ShortcutRegistrationFailed);
         }
         let previous = (self.prefs.global_shortcut, self.prefs.summon_compact);
         self.prefs.global_shortcut = shortcut;
@@ -420,7 +459,7 @@ impl WindowPreferences {
             // Not saved, so the key that was in use comes back; the status then reads what is registered.
             (self.prefs.global_shortcut, self.prefs.summon_compact) = previous;
             if let Some(Err(restore)) = self.listener.as_ref().map(|listener| listener.set(previous.0)) {
-                self.registration_error = Some(restore.message());
+                self.registration_error = Some(restore);
             }
             return Err(error);
         }
@@ -429,35 +468,35 @@ impl WindowPreferences {
 }
 
 #[tauri::command]
-fn settings_global_shortcut_get(settings: State<'_, WindowSettings>) -> Result<Value, String> {
-    let settings = settings.lock().map_err(|_| HotkeyError::Failed.message())?;
+fn settings_global_shortcut_get(settings: State<'_, WindowSettings>) -> Result<Value, Value> {
+    let settings = settings.lock().map_err(|_| DesktopError::ShortcutRegistrationFailed.to_json())?;
     Ok(settings.shortcut_status())
 }
 
 #[tauri::command]
 async fn settings_global_shortcut_set(
     vault: State<'_, Shared>, settings: State<'_, WindowSettings>, session_id: Option<Value>, payload: Option<Value>,
-) -> Result<Value, String> {
+) -> Result<Value, Value> {
     let settings = Arc::clone(&settings);
     run(vault, move |vault| {
-        let mut settings = settings.lock().map_err(|_| VaultError::new(500, window_prefs::SAVE_FAILED))?;
+        let mut settings = settings.lock().map_err(|_| DesktopError::SettingsSaveFailed.vault_error(500))?;
         vault.require_session(session_id.as_ref())?;
-        let payload = payload.as_ref().ok_or_else(|| VaultError::bad_request("呼び出しキーの設定が正しくありません"))?;
+        let payload = payload.as_ref().ok_or_else(|| DesktopError::ShortcutSettingsInvalid.vault_error(400))?;
         let shortcut = match payload.get("shortcut") {
             Some(Value::Null) => None,
-            Some(Value::String(text)) => Some(Hotkey::parse(text).map_err(VaultError::bad_request)?),
-            _ => return Err(VaultError::bad_request(global_hotkey::INVALID_SHORTCUT)),
+            Some(Value::String(text)) => Some(Hotkey::parse(text).map_err(|error| error.vault_error(400))?),
+            _ => return Err(DesktopError::ShortcutInvalid.vault_error(400)),
         };
         let summon_compact = payload.get("summonCompact").and_then(Value::as_bool)
-            .ok_or_else(|| VaultError::bad_request("呼び出しキーの設定が正しくありません"))?;
-        settings.set_shortcut(shortcut, summon_compact).map_err(|message| VaultError::new(500, message))
+            .ok_or_else(|| DesktopError::ShortcutSettingsInvalid.vault_error(400))?;
+        settings.set_shortcut(shortcut, summon_compact).map_err(|error| error.vault_error(500))
     }).await
 }
 
 /// The tray and sign-in settings. Reading needs no session: they hold nothing from the vault.
 #[tauri::command]
-fn settings_desktop_get(settings: State<'_, WindowSettings>) -> Result<Value, String> {
-    let settings = settings.lock().map_err(|_| window_prefs::SAVE_FAILED)?;
+fn settings_desktop_get(settings: State<'_, WindowSettings>) -> Result<Value, Value> {
+    let settings = settings.lock().map_err(|_| DesktopError::SettingsSaveFailed.to_json())?;
     Ok(settings.desktop_status())
 }
 
@@ -465,16 +504,58 @@ fn settings_desktop_get(settings: State<'_, WindowSettings>) -> Result<Value, St
 #[tauri::command]
 async fn settings_desktop_set(
     vault: State<'_, Shared>, settings: State<'_, WindowSettings>, session_id: Option<Value>, payload: Option<Value>,
-) -> Result<Value, String> {
+) -> Result<Value, Value> {
     let settings = Arc::clone(&settings);
     run(vault, move |vault| {
-        let mut settings = settings.lock().map_err(|_| VaultError::new(500, window_prefs::SAVE_FAILED))?;
+        let mut settings = settings.lock().map_err(|_| DesktopError::SettingsSaveFailed.vault_error(500))?;
         vault.require_session(session_id.as_ref())?;
         let flag = |name| payload.as_ref().and_then(|payload| payload.get(name)).and_then(Value::as_bool);
         let (Some(close_to_tray), Some(tray_notice), Some(autostart)) = (flag("closeToTray"), flag("trayNotice"), flag("autostart")) else {
-            return Err(VaultError::bad_request(DESKTOP_SETTINGS_INVALID));
+            return Err(DesktopError::DesktopSettingsInvalid.vault_error(400));
         };
-        settings.set_desktop(close_to_tray, tray_notice, autostart).map_err(|message| VaultError::new(500, message))
+        settings.set_desktop(close_to_tray, tray_notice, autostart).map_err(|error| error.vault_error(500))
+    }).await
+}
+
+/// Whether a login's password can be dragged. Only the open vault's session may change it, and
+/// turning it off ends a drag in progress.
+#[tauri::command]
+async fn settings_password_drag_set(
+    vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, settings: State<'_, WindowSettings>, session_id: Option<Value>, enabled: Option<Value>,
+) -> Result<Value, Value> {
+    let (desktop, settings) = (Arc::clone(&desktop), Arc::clone(&settings));
+    run(vault, move |vault| {
+        let mut settings = settings.lock().map_err(|_| DesktopError::SettingsSaveFailed.vault_error(500))?;
+        vault.require_session(session_id.as_ref())?;
+        let enabled = enabled.as_ref().and_then(Value::as_bool).ok_or_else(|| DesktopError::DesktopSettingsInvalid.vault_error(400))?;
+        let status = settings.set_password_drag(enabled).map_err(|error| error.vault_error(500))?;
+        desktop.drag.set_enabled(enabled);
+        trace(&format!("password-drag-enabled {enabled}"));
+        Ok(status)
+    }).await
+}
+
+/// The display language. Reading and changing it need no session: the lock screen is translated too,
+/// and the choice holds nothing from the vault.
+#[tauri::command]
+fn language_get(settings: State<'_, WindowSettings>) -> Result<Value, Value> {
+    let settings = settings.lock().map_err(|_| DesktopError::SettingsSaveFailed.to_json())?;
+    Ok(settings.prefs.language.status())
+}
+
+#[tauri::command]
+async fn language_set(
+    vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, settings: State<'_, WindowSettings>, setting: Option<Value>,
+) -> Result<Value, Value> {
+    let (desktop, settings) = (Arc::clone(&desktop), Arc::clone(&settings));
+    run(vault, move |_| {
+        let mut settings = settings.lock().map_err(|_| DesktopError::SettingsSaveFailed.vault_error(500))?;
+        let setting = setting.as_ref().and_then(Value::as_str).and_then(LanguageSetting::parse).ok_or_else(|| DesktopError::LanguageInvalid.vault_error(400))?;
+        let status = settings.set_language(setting).map_err(|error| error.vault_error(500))?;
+        desktop.language.set(setting.language());
+        desktop.refresh_tray();
+        trace(&format!("language {}", setting.language().code()));
+        Ok(status)
     }).await
 }
 
@@ -486,47 +567,88 @@ fn app_quit(desktop: State<'_, SharedDesktop>) {
 }
 
 #[tauri::command]
-async fn entry_favorite_set(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>, favorite: Option<Value>) -> Result<Value, String> {
+async fn entry_favorite_set(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>, favorite: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.set_entry_favorite(session_id.as_ref(), id.as_ref(), favorite.as_ref())).await
 }
 
 /// Records that the user copied from or opened an entry, for the list of recently used entries.
 #[tauri::command]
-async fn entry_use_record(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>) -> Result<Value, String> {
+async fn entry_use_record(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.record_entry_use(session_id.as_ref(), id.as_ref())).await
 }
 
 /// Opens the URL stored in an entry. The screen names only the entry, so it cannot have any other
 /// address opened, and only web addresses are handed to the browser (external_url.rs).
 #[tauri::command]
-async fn entry_url_open(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>) -> Result<Value, String> {
+async fn entry_url_open(vault: State<'_, Shared>, session_id: Option<Value>, id: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| {
         vault.open_entry_url(session_id.as_ref(), id.as_ref(), |text, current| {
-            let url = external_url::launchable(text).ok_or_else(|| VaultError::bad_request(external_url::REFUSED))?;
+            let url = external_url::launchable(text).ok_or_else(|| DesktopError::UrlRefused.vault_error(400))?;
             current()?;
-            external_url::open(&url).map_err(|message| VaultError::new(500, message))
+            external_url::open(&url).map_err(|error| error.vault_error(500))
         })
     })
     .await
 }
 
+/// Drags a login's password, as `password_drag.rs` describes. Returns once the drag is over, with
+/// whether another window took the text.
 #[tauri::command]
-async fn password_generate(vault: State<'_, Shared>, session_id: Option<Value>, options: Option<Value>) -> Result<Value, String> {
+async fn entry_password_drag(
+    window: WebviewWindow, vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, id: Option<Value>,
+) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    let handle = window.hwnd().map_err(|_| DesktopError::DragFailed.to_json())?.0 as isize;
+    run(vault, move |vault| {
+        desktop.drag.require_enabled().map_err(|error| error.vault_error(403))?;
+        let ticket = desktop.drag.ticket();
+        // Asked after the ticket: hiding the window from here on cancels it.
+        if desktop.hidden.load(Ordering::SeqCst) {
+            return Err(DesktopError::DragFailed.vault_error(409));
+        }
+        let password = vault.login_password(session_id.as_ref(), id.as_ref())?;
+        let current = Arc::clone(&desktop.vault);
+        let session = Box::new(move |action: &mut dyn FnMut()| {
+            current.require_session(session_id.as_ref()).is_ok() && current.while_unlocked(session_id.as_ref(), action).is_ok()
+        });
+        let dragged = desktop.drag.begin(ticket, &password, session).map_err(|error| error.vault_error(409))?;
+        drop(password);
+        trace("password-drag-started");
+        let (done, result) = std::sync::mpsc::channel();
+        let text = Arc::clone(&dragged);
+        let label = desktop.language.get().texts().password;
+        let started = window.run_on_main_thread(move || {
+            let _ = done.send(password_drag::run(windows::Win32::Foundation::HWND(handle as _), &text, label));
+        });
+        let outcome = started.ok().and_then(|()| result.recv().ok());
+        desktop.drag.finish(&dragged);
+        let Some(Ok(taken)) = outcome else {
+            trace("password-drag-failed");
+            return Err(DesktopError::DragFailed.vault_error(500));
+        };
+        trace(&format!("password-drag-ended {taken}"));
+        Ok(json!(taken))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn password_generate(vault: State<'_, Shared>, session_id: Option<Value>, options: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.generate_password(session_id.as_ref(), options.as_ref())).await
 }
 
 #[tauri::command]
-async fn backup_export(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn backup_export(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.export_backup(session_id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
-async fn backup_restore(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, String> {
+async fn backup_restore(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.restore_backup(session_id.as_ref(), payload.as_ref())).await
 }
 
 #[tauri::command]
-async fn vault_audit(vault: State<'_, Shared>, session_id: Option<Value>) -> Result<Value, String> {
+async fn vault_audit(vault: State<'_, Shared>, session_id: Option<Value>) -> Result<Value, Value> {
     run(vault, move |vault| vault.audit_vault(session_id.as_ref())).await
 }
 
@@ -536,26 +658,26 @@ fn update_state(updates: State<'_, Updates>) -> Value {
 }
 
 #[tauri::command]
-async fn update_check(app: AppHandle, updates: State<'_, Updates>, desktop: State<'_, SharedDesktop>) -> Result<(), String> {
+async fn update_check(app: AppHandle, updates: State<'_, Updates>, desktop: State<'_, SharedDesktop>) -> Result<(), Value> {
     updates.check(&app, Arc::clone(&desktop)).await;
     Ok(())
 }
 
 #[tauri::command]
-async fn update_download(updates: State<'_, Updates>) -> Result<(), String> {
+async fn update_download(updates: State<'_, Updates>) -> Result<(), Value> {
     updates.download().await;
     Ok(())
 }
 
 #[tauri::command]
-async fn update_install(updates: State<'_, Updates>, desktop: State<'_, SharedDesktop>, has_unsaved_changes: Option<Value>) -> Result<Option<bool>, String> {
+async fn update_install(updates: State<'_, Updates>, desktop: State<'_, SharedDesktop>, has_unsaved_changes: Option<Value>) -> Result<Option<bool>, Value> {
     let desktop = Arc::clone(&desktop);
-    updates.install(&desktop, has_unsaved_changes).await
+    updates.install(&desktop, has_unsaved_changes).await.map_err(DesktopError::to_json)
 }
 
 #[tauri::command]
-fn update_open_releases() -> Result<(), String> {
-    updates::open_release_page()
+fn update_open_releases() -> Result<(), Value> {
+    updates::open_release_page().map_err(DesktopError::to_json)
 }
 
 /// The compact layout's size in logical pixels: one column for finding an entry and copying from it.
@@ -564,7 +686,6 @@ const COMPACT_WIDTH: f64 = 400.0;
 const COMPACT_HEIGHT: (f64, f64) = (480.0, 720.0);
 const COMPACT_MIN: (f64, f64) = (360.0, 400.0);
 const COMPACT_MAX: (f64, f64) = (520.0, 4000.0);
-const WINDOW_FAILED: &str = "ウィンドウの大きさを変えられませんでした";
 
 /// The size the window had before the compact layout, to return to it. None while not compact.
 #[derive(Default)]
@@ -654,10 +775,10 @@ fn save_compact_bounds(settings: &WindowSettings, bounds: Option<CompactBounds>)
 #[tauri::command]
 fn window_set_compact(
     window: WebviewWindow, layout: State<'_, WindowLayout>, settings: State<'_, WindowSettings>, compact: Option<Value>,
-) -> Result<(), String> {
-    let compact = compact.as_ref().and_then(Value::as_bool).ok_or("表示の指定が正しくありません")?;
-    let failed = |_| WINDOW_FAILED.to_string();
-    let mut normal = layout.normal.lock().map_err(|_| WINDOW_FAILED)?;
+) -> Result<(), Value> {
+    let compact = compact.as_ref().and_then(Value::as_bool).ok_or_else(|| DesktopError::WindowDisplayInvalid.to_json())?;
+    let failed = |_| DesktopError::WindowResizeFailed.to_json();
+    let mut normal = layout.normal.lock().map_err(|_| DesktopError::WindowResizeFailed.to_json())?;
     if compact {
         if normal.is_none() {
             let maximized = window.is_maximized().map_err(failed)?;
@@ -730,10 +851,12 @@ fn set_webview_visible(window: &WebviewWindow, visible: bool) {
 /// The close button, Alt+F4 and the taskbar's "close window" with the tray on. The vault stays as
 /// it is: hiding is not a lock, and the idle limit and the OS events keep working (`Desktop::watch`).
 fn hide_to_tray(window: &WebviewWindow, desktop: &Desktop, notice: bool) {
+    // First of all: no drag starts or goes on from here.
+    desktop.hidden.store(true, Ordering::SeqCst);
+    desktop.drag.cancel();
     let _ = window.eval(CONCEAL);
     let _ = window.hide();
     set_webview_visible(window, false);
-    desktop.hidden.store(true, Ordering::SeqCst);
     trace("window-hidden");
     if notice
         && !desktop.tray_noticed.swap(true, Ordering::SeqCst)
@@ -851,9 +974,9 @@ fn watch_summon_file(app: &AppHandle) {
 
 /// Keeps the window above other windows, or stops doing so. It is not saved: each start is normal.
 #[tauri::command]
-fn window_set_always_on_top(window: WebviewWindow, on_top: Option<Value>) -> Result<(), String> {
-    let on_top = on_top.as_ref().and_then(Value::as_bool).ok_or("表示の指定が正しくありません")?;
-    window.set_always_on_top(on_top).map_err(|_| "最前面の表示を切り替えられませんでした".to_string())?;
+fn window_set_always_on_top(window: WebviewWindow, on_top: Option<Value>) -> Result<(), Value> {
+    let on_top = on_top.as_ref().and_then(Value::as_bool).ok_or_else(|| DesktopError::WindowDisplayInvalid.to_json())?;
+    window.set_always_on_top(on_top).map_err(|_| DesktopError::AlwaysOnTopFailed.to_json())?;
     trace(&format!("always-on-top {}", window.is_always_on_top().unwrap_or(!on_top)));
     Ok(())
 }
@@ -884,7 +1007,7 @@ fn with_debugging_port<'a, R: tauri::Runtime, M: tauri::Manager<R>>(builder: Web
     let port = std::env::var("CIPHER_VAULT_E2E_DEBUG_PORT").ok().and_then(|value| value.parse::<u16>().ok());
     let profile = std::env::var_os("CIPHER_VAULT_E2E_PROFILE").map(std::path::PathBuf::from).filter(|path| path.is_absolute());
     let (Some(port), Some(profile)) = (port, profile) else {
-        fail_startup("Set CIPHER_VAULT_E2E_DEBUG_PORT and an absolute CIPHER_VAULT_E2E_PROFILE for the e2e build.");
+        fail_startup("", "Set CIPHER_VAULT_E2E_DEBUG_PORT and an absolute CIPHER_VAULT_E2E_PROFILE for the e2e build.");
     };
     // wry's own defaults are replaced by these, so they are repeated.
     builder.data_directory(profile).additional_browser_args(&format!(
@@ -910,15 +1033,17 @@ fn apply_e2e_arguments() {
     }
 }
 
-/// The released build has no console, so the reason is shown in a dialog as well.
-fn fail_startup(message: &str) -> ! {
+/// The released build has no console, so the reason is shown in a dialog as well. `message` is in the
+/// display language; `detail` is for whoever looks into it and stays in English.
+fn fail_startup(message: &str, detail: &str) -> ! {
+    let message = [message, detail].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
     eprintln!("{message}");
     #[cfg(not(feature = "e2e"))]
     {
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title(data_directory::RELEASED_PRODUCT)
-            .set_description(message)
+            .set_description(&message)
             .set_buttons(rfd::MessageButtons::Ok)
             .show();
     }
@@ -935,23 +1060,27 @@ fn clipboard_port() -> Box<dyn clipboard::ClipboardPort> {
 fn main() {
     #[cfg(feature = "e2e")]
     apply_e2e_arguments();
+    // Until the folder is known, the settings in it cannot be read.
+    let texts = Language::system().texts();
     #[cfg(not(feature = "e2e"))]
     {
         // SAFETY: no other thread exists yet.
         unsafe { webview_hardening::remove_webview2_overrides() };
         if webview_hardening::webview2_policy_override_exists() {
-            fail_startup("A WebView2 policy overrides this application's browser settings, so it will not start.");
+            fail_startup(texts.webview_policy, "");
         }
     }
 
     let context = tauri::generate_context!();
     let product_name = context.config().product_name.clone().unwrap_or_else(|| data_directory::RELEASED_PRODUCT.to_string());
-    let location = data_directory::resolve(&product_name).unwrap_or_else(|message| fail_startup(&message));
+    let location = data_directory::resolve(&product_name).unwrap_or_else(|detail| fail_startup(texts.folder_failed, &detail));
     if location.shared_with_electron && electron_guard::electron_is_running(&product_name) {
         trace("electron-running");
-        fail_startup(&electron_guard::message(&product_name));
+        fail_startup(texts.electron_running, "");
     }
     let directory = location.path;
+    let prefs = WindowPrefs::load(&directory);
+    let texts = prefs.language.language().texts();
     // Started by Windows at sign-in: the app waits in the tray, locked, without showing the window.
     let started_at_sign_in = std::env::args().skip(1).any(|argument| argument == autostart::ARGUMENT);
     // Before the vault opens, so a second copy never touches it. A start at sign-in leaves an app
@@ -962,12 +1091,12 @@ fn main() {
             trace("already-running");
             std::process::exit(0);
         }
-        Err(message) => fail_startup(&message),
+        Err(detail) => fail_startup(texts.instance_failed, &detail),
     };
     let autostart = autostart::Autostart::new(&product_name, location.default_folder, directory.clone());
     let folder_key = single_instance::folder_key(&directory);
-    let vault: Shared = Arc::new(Vault::open(&directory).unwrap_or_else(|error| fail_startup(&error.message)));
-    let desktop: SharedDesktop = Arc::new(Desktop::new(Arc::clone(&vault)));
+    let vault: Shared = Arc::new(Vault::open(&directory).unwrap_or_else(|error| fail_startup(texts.vault_failed, error.kind.code())));
+    let desktop: SharedDesktop = Arc::new(Desktop::new(Arc::clone(&vault), &prefs));
     // The vault keeps only a weak link back, so the two do not keep each other alive.
     let checker = Arc::downgrade(&desktop);
     vault.set_availability(Box::new(move || checker.upgrade().map_or(Ok(()), |desktop| desktop.assert_available())));
@@ -976,7 +1105,7 @@ fn main() {
     match os_events::start(Box::new(move |event| listener.handle_os_event(event))) {
         Ok(window) => trace(&format!("os-window {window}")),
         // Running without these notifications would silently lose a protection.
-        Err(message) => fail_startup(&message),
+        Err(detail) => fail_startup(texts.lock_watch_failed, &detail),
     }
     let watchdog = Arc::clone(&desktop);
     std::thread::spawn(move || {
@@ -1009,11 +1138,15 @@ fn main() {
             entry_favorite_set,
             entry_use_record,
             entry_url_open,
+            entry_password_drag,
             settings_auto_lock_set,
             settings_global_shortcut_get,
             settings_global_shortcut_set,
             settings_desktop_get,
             settings_desktop_set,
+            settings_password_drag_set,
+            language_get,
+            language_set,
             app_quit,
             password_generate,
             backup_export,
@@ -1045,7 +1178,7 @@ fn main() {
                 // The screen draws the title bar: the menus with the window buttons, as the Electron app had.
                 .decorations(false)
                 .shadow(true)
-                .initialization_script(include_str!("desktop-api.js"))
+                .initialization_script(include_str!("desktop-api.js").replace("__INITIAL_LANGUAGE__", prefs.language.language().code()))
                 .on_navigation(is_application_url)
                 .on_new_window(|_url, _features| NewWindowResponse::Deny)
                 .on_download(backup_download::handle)
@@ -1059,14 +1192,15 @@ fn main() {
                 app.state::<SharedDesktop>().hidden.store(true, Ordering::SeqCst);
                 trace("started-in-tray");
             }
-            app.manage(Arc::new(Mutex::new(WindowPreferences::start(directory, app.handle(), autostart))));
+            app.manage(Arc::new(Mutex::new(WindowPreferences::start(directory, prefs, app.handle(), autostart))));
             #[cfg(feature = "e2e")]
             watch_summon_file(app.handle());
             let desktop = Arc::clone(app.state::<SharedDesktop>().inner());
             let _ = desktop.app.set(app.handle().clone());
-            let reader = Arc::clone(&desktop.vault);
+            let reader = Arc::clone(&desktop);
+            let read_state = move || TrayState { unlocked: reader.vault.is_unlocked(), language: reader.language.get() };
             let handle = app.handle().clone();
-            match Tray::start(&folder_key, Box::new(move || reader.is_unlocked()), Box::new(move |command| on_tray_command(&handle, command))) {
+            match Tray::start(&folder_key, Box::new(read_state), Box::new(move |command| on_tray_command(&handle, command))) {
                 Ok(tray) => {
                     trace(&format!("tray-window {}", tray.window()));
                     if let Ok(mut slot) = desktop.tray.lock() {
@@ -1112,13 +1246,13 @@ fn main() {
                 match webview_hardening::apply_settings(&webview, gone) {
                     Ok(settings) => trace(&format!("webview-settings {settings}")),
                     // These settings protect secrets, so the window must not stay open without them.
-                    Err(_) => fail_startup("The WebView2 security settings could not be applied."),
+                    Err(_) => fail_startup(texts.webview_settings, ""),
                 }
             })?;
             Ok(())
         })
         .build(context)
-        .unwrap_or_else(|_| fail_startup("The window failed to start."));
+        .unwrap_or_else(|_| fail_startup(texts.window_failed, ""));
 
     app.run(move |app, event| {
         if let RunEvent::Exit = event {

@@ -1,4 +1,4 @@
-// The screen API (window.passwordManager) that the Electron preload script used to provide, so apps/web runs unchanged.
+// The screen API (window.passwordManager) that the Electron preload script used to provide.
 // The arguments keep the preload's order and reach the commands by name.
 (() => {
   const isWellFormed = (value) => {
@@ -7,13 +7,20 @@
     if (value === null || typeof value !== "object") return true;
     return Object.entries(value).every(([key, item]) => key.isWellFormed() && isWellFormed(item));
   };
+  const commandError = (rejection) => {
+    const details = rejection !== null && typeof rejection === "object" && typeof rejection.code === "string"
+      ? rejection
+      : { code: "operationFailed" };
+    const { code, params, status } = details;
+    return Object.assign(new Error(code), { code, params, status });
+  };
   const call = async (command, args) => {
     // Tauri's IPC drops a request it cannot decode without answering, which would leave the screen waiting.
-    if (!isWellFormed(args)) throw new Error("入力に使えない文字が含まれています");
+    if (!isWellFormed(args)) throw commandError({ code: "malformedText" });
     try {
       return await window.__TAURI_INTERNALS__.invoke(command, args);
     } catch (error) {
-      throw new Error(typeof error === "string" ? error : "処理に失敗しました");
+      throw commandError(error);
     }
   };
   // The screen polls the vault status every second while it is shown. The desktop also announces each
@@ -60,6 +67,12 @@
     setGlobalShortcut: (payload, sessionId) => call("settings_global_shortcut_set", { sessionId, payload }),
     getDesktopSettings: () => call("settings_desktop_get"),
     setDesktopSettings: (payload, sessionId) => call("settings_desktop_set", { sessionId, payload }),
+    setPasswordDrag: (enabled, sessionId) => call("settings_password_drag_set", { sessionId, enabled }),
+    dragEntryPassword: (id, sessionId) => call("entry_password_drag", { sessionId, id }),
+    // main.rs fills in the language before the page loads, so nothing is drawn in another one first.
+    initialLanguage: "__INITIAL_LANGUAGE__",
+    getLanguage: () => call("language_get"),
+    setLanguage: (setting) => call("language_set", { setting }),
     quitApp: () => call("app_quit"),
     generatePassword: (options, sessionId) => call("password_generate", { sessionId, options }),
     exportBackup: (payload, sessionId) => call("backup_export", { sessionId, payload }),

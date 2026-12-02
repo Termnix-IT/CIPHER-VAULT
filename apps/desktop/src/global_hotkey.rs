@@ -1,5 +1,6 @@
 //! The system-wide shortcut only asks the desktop to bring its window forward.
 
+use crate::errors::DesktopError;
 use std::cell::OnceCell;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -16,8 +17,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HRESULT, w};
 
 const MODIFIERS: &[(&str, HOT_KEY_MODIFIERS)] = &[("Ctrl", MOD_CONTROL), ("Alt", MOD_ALT), ("Shift", MOD_SHIFT)];
-pub const INVALID_SHORTCUT: &str = "呼び出しキーは、Ctrl・Alt・Shiftのうち2つ以上と、英数字・F1〜F11・Spaceのいずれかを組み合わせてください";
-const RESERVED_SHORTCUT: &str = "このキーはアプリの中で使っているため選べません";
 const HOTKEY_ID: i32 = 1;
 const SET_HOTKEY: u32 = WM_APP + 1;
 
@@ -28,7 +27,7 @@ pub struct Hotkey {
 }
 
 impl Hotkey {
-    pub fn parse(mut text: &str) -> Result<Self, &'static str> {
+    pub fn parse(mut text: &str) -> Result<Self, DesktopError> {
         let mut modifiers = 0;
         for (name, flag) in MODIFIERS {
             if let Some(rest) = text.strip_prefix(name).and_then(|rest| rest.strip_prefix('+')) {
@@ -37,7 +36,7 @@ impl Hotkey {
             }
         }
         if modifiers.count_ones() < 2 {
-            return Err(INVALID_SHORTCUT);
+            return Err(DesktopError::ShortcutInvalid);
         }
         let key = match text.as_bytes() {
             [key @ (b'A'..=b'Z' | b'0'..=b'9')] => u32::from(*key),
@@ -45,10 +44,10 @@ impl Hotkey {
             // F12 stays with debuggers, as RegisterHotKey's documentation asks.
             [b'F', b'1', number @ b'0'..=b'1'] => u32::from(VK_F1.0) + 9 + u32::from(number - b'0'),
             b"Space" => u32::from(VK_SPACE.0),
-            _ => return Err(INVALID_SHORTCUT),
+            _ => return Err(DesktopError::ShortcutInvalid),
         };
         if modifiers == (MOD_CONTROL | MOD_SHIFT).0 && matches!(text, "C" | "M") {
-            return Err(RESERVED_SHORTCUT);
+            return Err(DesktopError::ShortcutReserved);
         }
         Ok(Self { modifiers, key })
     }
@@ -71,24 +70,9 @@ impl fmt::Display for Hotkey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HotkeyError {
-    InUse,
-    Failed,
-}
-
-impl HotkeyError {
-    pub fn message(&self) -> &'static str {
-        match self {
-            Self::InUse => "このキーはほかのアプリかWindowsが使っているため登録できませんでした",
-            Self::Failed => "呼び出しキーを登録できませんでした",
-        }
-    }
-}
-
 struct SetRequest {
     hotkey: Option<Hotkey>,
-    result: Result<(), HotkeyError>,
+    result: Result<(), DesktopError>,
 }
 
 #[derive(Default)]
@@ -115,11 +99,11 @@ pub struct HotkeyListener {
 }
 
 impl HotkeyListener {
-    pub fn start(on_press: Box<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+    pub fn start(on_press: Box<dyn Fn() + Send + Sync>) -> Result<Self, DesktopError> {
         let registration = Arc::new(Mutex::new(Registration::default()));
         let state = ListenerThread { registration: Arc::clone(&registration), on_press };
         let (ready, result) = std::sync::mpsc::channel();
-        let failed = |_| HotkeyError::Failed.message().to_string();
+        let failed = |_| DesktopError::ShortcutRegistrationFailed;
         let thread = thread::Builder::new()
             .name("global-hotkey".into())
             .spawn(move || {
@@ -129,20 +113,20 @@ impl HotkeyListener {
                 run(ready);
             })
             .map_err(failed)?;
-        let window = result.recv().map_err(|_| HotkeyError::Failed.message().to_string())?;
+        let window = result.recv().map_err(|_| DesktopError::ShortcutRegistrationFailed)?;
         Ok(Self { window, thread: Some(thread), registration, requests: Mutex::new(()) })
     }
 
-    pub fn set(&self, hotkey: Option<Hotkey>) -> Result<(), HotkeyError> {
-        let _request = self.requests.lock().map_err(|_| HotkeyError::Failed)?;
+    pub fn set(&self, hotkey: Option<Hotkey>) -> Result<(), DesktopError> {
+        let _request = self.requests.lock().map_err(|_| DesktopError::ShortcutRegistrationFailed)?;
         let address = {
-            let mut registration = self.registration.lock().map_err(|_| HotkeyError::Failed)?;
-            let request = registration.pending.insert(SetRequest { hotkey, result: Err(HotkeyError::Failed) });
+            let mut registration = self.registration.lock().map_err(|_| DesktopError::ShortcutRegistrationFailed)?;
+            let request = registration.pending.insert(SetRequest { hotkey, result: Err(DesktopError::ShortcutRegistrationFailed) });
             std::ptr::from_mut(request) as isize
         };
         // The pending slot stays in place until the window has handled the synchronous message.
         unsafe { SendMessageW(self.window(), SET_HOTKEY, None, Some(LPARAM(address))) };
-        self.registration.lock().map_err(|_| HotkeyError::Failed)?.pending.take().ok_or(HotkeyError::Failed)?.result
+        self.registration.lock().map_err(|_| DesktopError::ShortcutRegistrationFailed)?.pending.take().ok_or(DesktopError::ShortcutRegistrationFailed)?.result
     }
 
     pub fn registered(&self, hotkey: Hotkey) -> bool {
@@ -200,19 +184,19 @@ fn run(ready: std::sync::mpsc::Sender<isize>) {
     }
 }
 
-fn register(window: HWND, hotkey: Hotkey) -> Result<(), HotkeyError> {
+fn register(window: HWND, hotkey: Hotkey) -> Result<(), DesktopError> {
     unsafe { RegisterHotKey(Some(window), HOTKEY_ID, HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT, hotkey.key) }.map_err(|error| {
-        if error.code() == HRESULT::from_win32(ERROR_HOTKEY_ALREADY_REGISTERED.0) { HotkeyError::InUse } else { HotkeyError::Failed }
+        if error.code() == HRESULT::from_win32(ERROR_HOTKEY_ALREADY_REGISTERED.0) { DesktopError::ShortcutInUse } else { DesktopError::ShortcutRegistrationFailed }
     })
 }
 
-fn replace(window: HWND, current: &mut Option<Hotkey>, next: Option<Hotkey>) -> Result<(), HotkeyError> {
+fn replace(window: HWND, current: &mut Option<Hotkey>, next: Option<Hotkey>) -> Result<(), DesktopError> {
     if *current == next {
         return Ok(());
     }
     let previous = *current;
     if previous.is_some() {
-        unsafe { UnregisterHotKey(Some(window), HOTKEY_ID) }.map_err(|_| HotkeyError::Failed)?;
+        unsafe { UnregisterHotKey(Some(window), HOTKEY_ID) }.map_err(|_| DesktopError::ShortcutRegistrationFailed)?;
         *current = None;
     }
     if let Some(hotkey) = next {
@@ -294,10 +278,10 @@ mod tests {
             "Ctrl+Alt+space",
             "Ctrl+Alt+A ",
         ] {
-            assert_eq!(Hotkey::parse(text), Err(INVALID_SHORTCUT), "{text}");
+            assert_eq!(Hotkey::parse(text), Err(DesktopError::ShortcutInvalid), "{text}");
         }
         for text in ["Ctrl+Shift+C", "Ctrl+Shift+M"] {
-            assert_eq!(Hotkey::parse(text), Err(RESERVED_SHORTCUT), "{text}");
+            assert_eq!(Hotkey::parse(text), Err(DesktopError::ShortcutReserved), "{text}");
         }
     }
 
@@ -306,20 +290,20 @@ mod tests {
         let shortcut = Hotkey::parse("Ctrl+Alt+Shift+F11").unwrap();
         let first = HotkeyListener::start(Box::new(|| {})).unwrap();
         match first.set(Some(shortcut)) {
-            Err(HotkeyError::InUse) => return,
+            Err(DesktopError::ShortcutInUse) => return,
             result => result.unwrap(),
         }
         let second = HotkeyListener::start(Box::new(|| {})).unwrap();
-        assert_eq!(second.set(Some(shortcut)), Err(HotkeyError::InUse));
+        assert_eq!(second.set(Some(shortcut)), Err(DesktopError::ShortcutInUse));
         assert!(first.registered(shortcut));
         first.set(None).unwrap();
         assert!(!first.registered(shortcut));
         second.set(Some(shortcut)).unwrap();
         let previous = Hotkey::parse("Ctrl+Alt+Shift+F10").unwrap();
         first.set(Some(previous)).unwrap();
-        assert_eq!(first.set(Some(shortcut)), Err(HotkeyError::InUse));
+        assert_eq!(first.set(Some(shortcut)), Err(DesktopError::ShortcutInUse));
         assert!(first.registered(previous));
-        assert_eq!(second.set(Some(previous)), Err(HotkeyError::InUse));
+        assert_eq!(second.set(Some(previous)), Err(DesktopError::ShortcutInUse));
         drop(first);
         second.set(Some(previous)).unwrap();
     }

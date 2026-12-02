@@ -12,7 +12,7 @@ mod switch;
 use crate::audit;
 use crate::backup;
 use crate::crypto::{self, CryptoError, Secret};
-use crate::error::{self, Result, VaultError, changed, context_failed, not_found};
+use crate::error::{ErrorKind, Result, VaultError, changed, context_failed, not_found};
 use crate::files::{self, FileIdentity};
 use crate::icons;
 use crate::input::{self, MAX_ENTRIES, now_iso};
@@ -30,15 +30,12 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-const KDF_FAILED: &str = "鍵を導出できませんでした";
-const EMPTY_ONLY: &str = "復元できるのは空の保管庫のみです";
 /// The copy of a vault before list icons moved into its entries, beside the vault file.
 pub const BEFORE_V4: &str = "before-v4.sqlite";
 /// The copy that still opens in releases without favorites and last-use dates.
 pub const BEFORE_V5: &str = "before-v5.sqlite";
-const SWITCH_PENDING: &str = "保管庫の切り替えが完了するまでお待ちください";
 /// How long the steps of one read go on without looking at the vault's files again.
 const READ_CONTEXT_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -126,12 +123,12 @@ impl Drop for Busy<'_> {
 
 fn random_bytes<const N: usize>() -> Result<Zeroizing<[u8; N]>> {
     let mut bytes = Zeroizing::new([0u8; N]);
-    getrandom::fill(bytes.as_mut()).map_err(|_| VaultError::new(500, "乱数を取得できませんでした"))?;
+    getrandom::fill(bytes.as_mut()).map_err(|_| VaultError::new(500, ErrorKind::RandomUnavailable))?;
     Ok(bytes)
 }
 
 fn open_failed() -> VaultError {
-    VaultError::new(500, "保管庫の保存先を開けません。アクセス権・使用状況・復旧の必要性を確認してください")
+    VaultError::new(500, ErrorKind::VaultOpenFailed)
 }
 
 /// The newer of now and the stored time, so an entry never moves back in time. ISO text in this
@@ -181,8 +178,18 @@ fn v2_entry(id: &str, fields: &Value, created_at: &Value, updated_at: &str, pass
     Value::Object(entry)
 }
 
+/// Wipes the texts of an entry that is no longer needed.
+fn wipe(value: &mut Value) {
+    match value {
+        Value::String(text) => text.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(wipe),
+        Value::Object(fields) => fields.values_mut().for_each(wipe),
+        _ => {}
+    }
+}
+
 fn invalid_entry() -> VaultError {
-    VaultError::bad_request(input::INVALID_ENTRY)
+    VaultError::bad_request(ErrorKind::EntryInvalid)
 }
 
 impl Vault {
@@ -279,7 +286,7 @@ impl Vault {
     /// assertVaultStorage. While a switch runs there is no vault to fail, so it only waits.
     fn assert_current(&self) -> Result<()> {
         if matches!(*self.storage(), Storage::Running { .. }) {
-            return Err(VaultError::conflict(SWITCH_PENDING));
+            return Err(VaultError::conflict(ErrorKind::SwitchPending));
         }
         if self.failed.load(Ordering::SeqCst) || !self.context_is_current().unwrap_or(false) {
             return Err(self.fail());
@@ -290,9 +297,9 @@ impl Vault {
     /// assertVaultMaintenanceReady
     fn assert_maintenance_ready(&self) -> Result<()> {
         if self.switching.load(Ordering::SeqCst) {
-            return Err(VaultError::conflict(SWITCH_PENDING));
+            return Err(VaultError::conflict(ErrorKind::SwitchPending));
         }
-        if self.is_recovery_required() { Err(VaultError::new(503, "保管庫の復旧を先に完了してください")) } else { Ok(()) }
+        if self.is_recovery_required() { Err(VaultError::new(503, ErrorKind::RecoveryRequired)) } else { Ok(()) }
     }
 
     fn is_configured(&self) -> Result<bool> {
@@ -388,6 +395,16 @@ impl Vault {
         self.with_session(session_id, |_| Ok(()))
     }
 
+    /// Runs a short action that no lock can fall into: a lock waits until it is over, and after a lock
+    /// it no longer runs. The action must not call back into the vault.
+    pub fn while_unlocked<T>(&self, session_id: Option<&Value>, action: impl FnOnce() -> T) -> Result<T> {
+        let expected = parse_session_id(session_id)?;
+        self.session_at(|session, now| {
+            session.require_unlocked(Some(&expected), now)?;
+            Ok(action())
+        })
+    }
+
     /// withVaultSession: the vault is unlocked by this session before and after the action.
     fn within_session<T>(&self, session_id: Option<&Value>, action: impl FnOnce(&str) -> Result<T>) -> Result<T> {
         let expected = parse_session_id(session_id)?;
@@ -419,13 +436,28 @@ impl Vault {
             let entry = self.entry(id)?;
             let url = input::js_trim(entry["url"].as_str().unwrap_or_default());
             if url.is_empty() {
-                return Err(VaultError::bad_request("URLが登録されていません"));
+                return Err(VaultError::bad_request(ErrorKind::EntryUrlMissing));
             }
             open(url, &|| {
                 self.available()?;
                 self.require_unlocked(Some(session)).map(|_| ())
             })?;
             Ok(Value::Null)
+        })
+    }
+
+    /// The password of a login, for the desktop's drag. Like `open_entry_url`, it takes only the entry's
+    /// id. The desktop keeps asking `require_session` while the drag goes on.
+    pub fn login_password(&self, session_id: Option<&Value>, id: Option<&Value>) -> Result<Zeroizing<String>> {
+        self.with_session(session_id, |_| {
+            let mut entry = self.entry(id)?;
+            // A login is stored without a type; the other kinds' secrets are never dragged.
+            let password = match entry.get_mut("password").map(Value::take) {
+                Some(Value::String(password)) if entry.get("type").is_none() => Ok(Zeroizing::new(password)),
+                _ => Err(VaultError::bad_request(ErrorKind::PasswordNotDraggable)),
+            };
+            wipe(&mut entry);
+            password
         })
     }
 
@@ -469,7 +501,7 @@ impl Vault {
             self.assert_maintenance_ready()?;
             self.assert_current()?;
             if self.is_configured()? {
-                return Err(VaultError::conflict("保管庫はすでに設定済みです"));
+                return Err(VaultError::conflict(ErrorKind::VaultAlreadySetUp));
             }
             let password = Zeroizing::new(input::parse_master_password(payload, true)?);
             let intent = self.session_at(|session, now| session.id(now));
@@ -485,7 +517,7 @@ impl Vault {
                     Err(_) => {
                         // A selection that was only partly written is found again here.
                         *self.storage.write().unwrap() = Arc::new(open_storage(&self.root).unwrap_or_else(|_| recovery_required(&self.root)));
-                        return Err(VaultError::new(500, "保管庫を作成できませんでした"));
+                        return Err(VaultError::new(500, ErrorKind::VaultCreationFailed));
                     }
                 };
                 let opened = open_storage(&self.root)?;
@@ -508,7 +540,7 @@ impl Vault {
         self.control(session_id, || {
             self.assert_maintenance_ready()?;
             self.assert_current()?;
-            let store = self.v2().ok_or_else(|| VaultError::bad_request("保管庫はまだ設定されていません"))?;
+            let store = self.v2().ok_or_else(|| VaultError::bad_request(ErrorKind::VaultNotSetUp))?;
             self.unlock_v2(&store, payload)?;
             self.adopt_icon_file(&store);
             self.status()
@@ -532,7 +564,7 @@ impl Vault {
                 Ok(root) => root,
                 Err(error) => {
                     settle()?;
-                    return Err(if error == CryptoError::Authentication { VaultError::new(401, error::WRONG_PASSWORD) } else { self.fail() });
+                    return Err(if error == CryptoError::Authentication { VaultError::new(401, ErrorKind::WrongMasterPassword) } else { self.fail() });
                 }
             };
             settle()?;
@@ -618,7 +650,7 @@ impl Vault {
     pub fn set_entry_favorite(&self, session_id: Option<&Value>, id: Option<&Value>, favorite: Option<&Value>) -> Result<Value> {
         self.with_session(session_id, |_| {
             let id = input::parse_entry_id(id)?;
-            let favorite = favorite.and_then(Value::as_bool).ok_or_else(|| VaultError::bad_request("お気に入りの指定が正しくありません"))?;
+            let favorite = favorite.and_then(Value::as_bool).ok_or_else(|| VaultError::bad_request(ErrorKind::FavoriteInvalid))?;
             let store = self.store()?;
             self.v2_mutation(&store, |store, root, active| {
                 let (mut entry, revision) = Self::read_v2(store, root, &id)?;
@@ -657,7 +689,7 @@ impl Vault {
     fn copy_before_v5(store: &V2Store, active: &dyn Fn() -> Result<()>) -> std::result::Result<(), Failure> {
         if store.schema_version()? < USAGE_SCHEMA_VERSION {
             active()?;
-            store.copy_beside(BEFORE_V5).map_err(|_| VaultError::new(500, "保管庫の複製を作れなかったので、変更しませんでした"))?;
+            store.copy_beside(BEFORE_V5).map_err(|_| VaultError::new(500, ErrorKind::VaultCopyFailed))?;
         }
         Ok(())
     }
@@ -701,9 +733,9 @@ impl Vault {
         active()?;
         result.map_err(|failure| match failure {
             Failure::User(error) => error,
-            Failure::Store(StoreError::Conflict) => VaultError::conflict(error::WRITE_CONFLICT),
-            Failure::Store(StoreError::KeyLimit) => VaultError::conflict(error::KEY_LIMIT),
-            Failure::Store(StoreError::EntryLimit) => VaultError::too_large(error::ENTRY_LIMIT),
+            Failure::Store(StoreError::Conflict) => VaultError::conflict(ErrorKind::WriteConflict),
+            Failure::Store(StoreError::KeyLimit) => VaultError::conflict(ErrorKind::KeyLimit),
+            Failure::Store(StoreError::EntryLimit) => VaultError::too_large(ErrorKind::EntryLimit),
             Failure::Store(StoreError::Cancelled) => changed(),
             Failure::Store(StoreError::Invalid) => self.fail(),
         })
@@ -790,7 +822,7 @@ impl Vault {
             let fields = input::parse_vault_entry(payload)?;
             self.v2_mutation(&store, |store, root, active| {
                 if store.entries()?.len() >= MAX_ENTRIES {
-                    return Err(VaultError::too_large(error::ENTRY_LIMIT).into());
+                    return Err(VaultError::too_large(ErrorKind::EntryLimit).into());
                 }
                 let now = now_iso();
                 let id = Uuid::new_v4().to_string();
@@ -813,7 +845,7 @@ impl Vault {
                 let now = not_before(&existing["updatedAt"]);
                 let kind = |value: &Value| value["type"].as_str().unwrap_or("login").to_string();
                 if kind(&existing) != kind(&fields) {
-                    return Err(VaultError::bad_request("保存済みの項目の種類は変更できません").into());
+                    return Err(VaultError::bad_request(ErrorKind::EntryTypeImmutable).into());
                 }
                 let changed = fields.get("type").is_none().then(|| if existing["password"] == fields["password"] { existing["passwordChangedAt"].clone() } else { json!(now) });
                 let mut entry = v2_entry(&id, &fields, &existing["createdAt"], &now, changed);
@@ -881,9 +913,9 @@ impl Vault {
     /// unlocked by the same session once the slow key derivation is done.
     fn with_backup_key<T>(&self, passphrase: &str, salt: &[u8], action: impl FnOnce(&Secret) -> Result<T>) -> Result<T> {
         self.require_unlocked_vault(None)?;
-        let _busy = Busy::claim(&self.backing_up).ok_or_else(|| VaultError::conflict("バックアップ処理の完了を待ってください"))?;
+        let _busy = Busy::claim(&self.backing_up).ok_or_else(|| VaultError::conflict(ErrorKind::BackupBusy))?;
         let session = self.require_unlocked(None)?;
-        let key = crypto::derive_strong_key(passphrase.as_bytes(), salt).map_err(|_| VaultError::new(500, KDF_FAILED))?;
+        let key = crypto::derive_strong_key(passphrase.as_bytes(), salt).map_err(|_| VaultError::new(500, ErrorKind::KeyDerivationFailed))?;
         self.require_unlocked_vault(None)?;
         self.require_unlocked(Some(&session))?;
         let result = action(&key)?;
@@ -903,7 +935,7 @@ impl Vault {
                 let store = self.store()?;
                 let entries = self.v2_entries(&store)?;
                 if entries.len() > MAX_ENTRIES {
-                    return Err(VaultError::bad_request("バックアップは10000件まで対応しています"));
+                    return Err(VaultError::bad_request(ErrorKind::BackupEntryLimit));
                 }
                 let content = backup::encode(entries, key, salt.as_ref(), random_bytes::<12>()?.as_ref())?;
                 Ok(json!({ "fileName": backup::file_name(&now_iso()), "content": content }))
@@ -919,7 +951,7 @@ impl Vault {
             let (passphrase, content) = input::parse_backup_payload(payload, true)?;
             let passphrase = Zeroizing::new(passphrase);
             if self.entry_list()?["items"].as_array().is_some_and(|items| !items.is_empty()) {
-                return Err(VaultError::conflict(EMPTY_ONLY));
+                return Err(VaultError::conflict(ErrorKind::RestoreRequiresEmptyVault));
             }
             let envelope = backup::parse(&content.unwrap_or_default())?;
             self.with_backup_key(&passphrase, &envelope.salt, |key| {
@@ -944,13 +976,13 @@ impl Vault {
     pub fn audit_vault(&self, session_id: Option<&Value>) -> Result<Value> {
         self.with_session(session_id, |_| {
             self.require_unlocked_vault(None)?;
-            let _busy = Busy::claim(&self.auditing).ok_or_else(|| VaultError::conflict("監査の完了を待ってください"))?;
+            let _busy = Busy::claim(&self.auditing).ok_or_else(|| VaultError::conflict(ErrorKind::AuditBusy))?;
             let session = self.require_unlocked(None)?;
             let now = Utc::now().timestamp_millis();
             let rows = self.audit_rows()?;
             let result = audit::assess(&rows, now, || {
                 if self.require_unlocked_vault(None)? != session {
-                    return Err(VaultError::conflict("保管庫の状態が変わりました。もう一度解析してください"));
+                    return Err(VaultError::conflict(ErrorKind::VaultChangedDuringAudit));
                 }
                 Ok(())
             })?;
@@ -1003,6 +1035,7 @@ fn locale_order(left: &str, right: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
+    use crate::error::{self, Field};
     use super::*;
     use crate::files::tests::TemporaryDirectory;
     use crate::v2::tests::{s, v2_directory};
@@ -1088,10 +1121,10 @@ mod tests {
         assert_eq!(first["maintenance"], json!({ "state": "ready", "format": "v2" }));
         assert!(first.get("legacyVaultFound").is_none());
         assert_eq!(first["lockReason"], "manual", "opening the storage locks once, as in the app");
-        assert_eq!(vault.unlock(some(&id(&first)), some(&password(MASTER))).unwrap_err(), VaultError::bad_request("保管庫はまだ設定されていません"));
-        assert_eq!(vault.setup(some(&id(&first)), some(&password("short"))).unwrap_err(), VaultError::bad_request("マスターパスワードは12文字以上で入力してください"));
+        assert_eq!(vault.unlock(some(&id(&first)), some(&password(MASTER))).unwrap_err(), VaultError::bad_request(ErrorKind::VaultNotSetUp));
+        assert_eq!(vault.setup(some(&id(&first)), some(&password("short"))).unwrap_err(), VaultError::bad_request(ErrorKind::MasterPasswordTooShort));
         assert_eq!(vault.setup(some(&json!("stale")), some(&password(MASTER))).unwrap_err(), changed());
-        assert_eq!(vault.setup(None, some(&password(MASTER))).unwrap_err(), VaultError::conflict("保管庫の状態を再取得してください"));
+        assert_eq!(vault.setup(None, some(&password(MASTER))).unwrap_err(), VaultError::conflict(ErrorKind::SessionIdInvalid));
         assert!(!directory.0.join(selection::POINTER).exists(), "a refused setup writes nothing");
 
         let set = vault.setup(some(&id(&first)), some(&password(MASTER))).unwrap();
@@ -1102,14 +1135,14 @@ mod tests {
         let selected = selection::inspect(&directory.0).unwrap();
         assert!(matches!(selected, Selection::V2 { .. }), "{selected:?}");
         assert!(!directory.0.join(selection::LEGACY_DATABASE).exists(), "no legacy file is made");
-        assert_eq!(vault.setup(some(&id(&set)), some(&password(MASTER))).unwrap_err(), VaultError::conflict("保管庫はすでに設定済みです"));
+        assert_eq!(vault.setup(some(&id(&set)), some(&password(MASTER))).unwrap_err(), VaultError::conflict(ErrorKind::VaultAlreadySetUp));
         let created = vault.create_entry(some(&id(&set)), some(&login())).unwrap();
 
         assert_eq!(vault.lock(some(&id(&first))).unwrap_err(), changed());
         let locked = vault.lock(some(&id(&set))).unwrap();
         assert_eq!((locked["isUnlocked"].clone(), locked["lockReason"].clone()), (json!(false), json!("manual")));
-        assert_eq!(vault.unlock(some(&id(&locked)), some(&password("wrong-master-password"))).unwrap_err(), VaultError::new(401, error::WRONG_PASSWORD));
-        assert_eq!(vault.unlock(some(&id(&locked)), some(&json!({ "masterPassword": 1 }))).unwrap_err().message, "マスターパスワードは文字列で指定してください");
+        assert_eq!(vault.unlock(some(&id(&locked)), some(&password("wrong-master-password"))).unwrap_err(), VaultError::new(401, ErrorKind::WrongMasterPassword));
+        assert_eq!(vault.unlock(some(&id(&locked)), some(&json!({ "masterPassword": 1 }))).unwrap_err().kind, ErrorKind::NotText { field: Field::MasterPassword });
         drop(vault);
         let reopened = Vault::open(&directory.0).unwrap();
         let again = unlocked(&reopened, MASTER);
@@ -1173,12 +1206,12 @@ mod tests {
         assert_eq!(vault.set_auto_lock(some(&locked_id), some(&disabled)), Err(changed()));
         for payload in [None, some(&json!({ "unknown": 15 })), some(&json!({ "autoLockMinutes": 15, "extra": true })),
             some(&json!({ "autoLockMinutes": 7 })), some(&json!({ "autoLockMinutes": "15" }))] {
-            assert_eq!(vault.set_auto_lock(some(&session), payload), Err(VaultError::bad_request("自動ロックの時間が正しくありません")));
+            assert_eq!(vault.set_auto_lock(some(&session), payload), Err(VaultError::bad_request(ErrorKind::AutoLockDurationInvalid)));
         }
         let path = directory.0.join(settings::NAME);
         assert!(!path.exists());
         fs::create_dir(&path).unwrap();
-        assert_eq!(vault.set_auto_lock(some(&session), some(&disabled)), Err(VaultError::new(500, "設定を保存できませんでした")));
+        assert_eq!(vault.set_auto_lock(some(&session), some(&disabled)), Err(VaultError::new(500, ErrorKind::SettingsSaveFailed)));
         assert_auto_lock(&vault.status().unwrap(), Some(5));
         fs::remove_dir(&path).unwrap();
 
@@ -1298,7 +1331,7 @@ mod tests {
         let repassworded = vault.update_entry(some(&session), some(&created["id"]), some(&changed_login)).unwrap();
         assert_eq!(repassworded["passwordChangedAt"], repassworded["updatedAt"]);
         assert_eq!(vault.update_entry(some(&session), some(&json!("missing")), some(&login())).unwrap_err(), not_found());
-        assert_eq!(vault.get_entry(some(&session), some(&json!(""))).unwrap_err(), VaultError::bad_request("エントリIDの形式が正しくありません"));
+        assert_eq!(vault.get_entry(some(&session), some(&json!(""))).unwrap_err(), VaultError::bad_request(ErrorKind::EntryIdInvalid));
 
         let refused = vault.set_entries_group(some(&session), some(&json!({ "ids": [second["id"], "missing"], "group": "new" }))).unwrap_err();
         assert_eq!(refused, not_found());
@@ -1345,7 +1378,7 @@ mod tests {
         };
         let initial = counters();
         for invalid in [None, some(&Value::Null), some(&json!("yes"))] {
-            assert_eq!(vault.set_entry_favorite(some(&session), some(entry_id), invalid), Err(VaultError::bad_request("お気に入りの指定が正しくありません")));
+            assert_eq!(vault.set_entry_favorite(some(&session), some(entry_id), invalid), Err(VaultError::bad_request(ErrorKind::FavoriteInvalid)));
         }
         let favorite = |value| vault.set_entry_favorite(some(&session), some(entry_id), some(&json!(value)));
         assert!(favorite(false).unwrap().get("favorite").is_none());
@@ -1354,7 +1387,7 @@ mod tests {
         let Selection::V2 { database, .. } = selection::inspect(&directory.0).unwrap() else { panic!("a v2 vault") };
         let copy_path = database.with_file_name(BEFORE_V5);
         fs::create_dir(&copy_path).unwrap();
-        assert_eq!(favorite(true), Err(VaultError::new(500, "保管庫の複製を作れなかったので、変更しませんでした")));
+        assert_eq!(favorite(true), Err(VaultError::new(500, ErrorKind::VaultCopyFailed)));
         assert_eq!(counters(), initial, "a failed copy must occur before any reservation");
         fs::remove_dir(&copy_path).unwrap();
 
@@ -1467,7 +1500,7 @@ mod tests {
         let entry_id = entry["id"].clone();
         let entry_id = some(&entry_id);
         let unexpected = |_: &str, _: &dyn Fn() -> Result<()>| panic!("the callback must not run");
-        assert_eq!(vault.open_entry_url(some(&session), entry_id, unexpected), Err(VaultError::bad_request("URLが登録されていません")));
+        assert_eq!(vault.open_entry_url(some(&session), entry_id, unexpected), Err(VaultError::bad_request(ErrorKind::EntryUrlMissing)));
         assert_eq!(vault.open_entry_url(some(&json!("stale")), entry_id, unexpected), Err(changed()));
 
         entry["url"] = json!("\u{feff} https://example.test/path \t");
@@ -1542,7 +1575,7 @@ mod tests {
         let vault = Vault::open(&directory.0).unwrap();
         let first = vault.status().unwrap();
         assert_eq!((first["isConfigured"].clone(), first["maintenance"]["format"].clone()), (json!(true), json!("v2")));
-        assert_eq!(vault.setup(some(&id(&first)), some(&password(MASTER))).unwrap_err(), VaultError::conflict("保管庫はすでに設定済みです"));
+        assert_eq!(vault.setup(some(&id(&first)), some(&password(MASTER))).unwrap_err(), VaultError::conflict(ErrorKind::VaultAlreadySetUp));
         assert_eq!(vault.unlock(some(&id(&first)), some(&password("wrong-master-password"))).unwrap_err().status, 401);
         let session = id(&unlocked(&vault, s(&v2["masterPassword"])));
         let expected: Value = serde_json::from_str(s(&v2["entryPlaintext"])).unwrap();
@@ -1554,7 +1587,7 @@ mod tests {
         assert!(created.get("passwordChangedAt").is_none());
         let keys: Vec<&str> = created.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "serviceName", "notes", "url", "tags", "group", "type", "apiKey", "createdAt", "updatedAt"], "the field order the app writes");
-        assert_eq!(vault.update_entry(some(&session), some(&created["id"]), some(&login())).unwrap_err(), VaultError::bad_request("保存済みの項目の種類は変更できません"));
+        assert_eq!(vault.update_entry(some(&session), some(&created["id"]), some(&login())).unwrap_err(), VaultError::bad_request(ErrorKind::EntryTypeImmutable));
 
         let list = vault.list_entries(some(&session)).unwrap();
         let summary = list["items"].as_array().unwrap().iter().find(|item| item["id"] == created["id"]).unwrap().clone();
@@ -1581,7 +1614,7 @@ mod tests {
             assert_eq!(vault.unlock(some(&session), some(&password("wrong-master-password"))).unwrap_err().status, 401);
         }
         let refused = vault.unlock(some(&session), some(&password(s(&v2["masterPassword"])))).unwrap_err();
-        assert_eq!(refused, VaultError::new(429, "認証の失敗が続いています。1秒後にもう一度お試しください"));
+        assert_eq!(refused, VaultError::new(429, ErrorKind::TooManyAttempts { seconds: 1 }));
         std::thread::sleep(Duration::from_millis(1050));
         assert!(vault.unlock(some(&session), some(&password(s(&v2["masterPassword"])))).unwrap()["isUnlocked"].as_bool().unwrap());
     }
@@ -1621,7 +1654,7 @@ mod tests {
             std::thread::yield_now();
         }
         let second = vault.unlock(Some(&id(&vault.status().unwrap())), some(&password(s(&v2["masterPassword"])))).unwrap_err();
-        assert_eq!(second, VaultError::conflict("初期設定・解除処理の完了を待ってください"), "a second request is refused, not queued");
+        assert_eq!(second, VaultError::conflict(ErrorKind::UnlockBusy), "a second request is refused, not queued");
         vault.lock_for(LockReason::Suspend);
         assert_eq!(unlocking.join().unwrap().unwrap_err(), changed());
         let status = vault.status().unwrap();
@@ -1661,7 +1694,7 @@ mod tests {
         let status = vault.status().unwrap();
         assert_eq!(status["maintenance"], json!({ "state": "recovery-required", "format": "unknown", "operation": "recover" }));
         assert_eq!(status["isConfigured"], true);
-        let refused = VaultError::new(503, "保管庫の復旧を先に完了してください");
+        let refused = VaultError::new(503, ErrorKind::RecoveryRequired);
         assert_eq!(vault.unlock(some(&id(&status)), some(&password(s(&v2["masterPassword"])))).unwrap_err(), refused);
         assert_eq!(vault.setup(some(&id(&status)), some(&password(MASTER))).unwrap_err(), refused);
         assert_eq!(vault.list_entries(some(&id(&status))).unwrap_err(), error::locked());
@@ -1677,7 +1710,7 @@ mod tests {
         let (flag, count) = (Arc::clone(&away), Arc::clone(&asked));
         assert!(vault.set_availability(Box::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
-            if flag.load(Ordering::SeqCst) { Err(VaultError::new(423, AWAY)) } else { Ok(()) }
+            if flag.load(Ordering::SeqCst) { Err(VaultError::new(423, ErrorKind::Host(AWAY))) } else { Ok(()) }
         })));
         assert!(!vault.set_availability(Box::new(|| Ok(()))), "the check is set only once");
         (away, asked)
@@ -1696,16 +1729,41 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 3);
 
         away.store(true, Ordering::SeqCst);
-        assert_eq!(vault.list_entries(some(&session)).unwrap_err().message, AWAY);
-        assert_eq!(vault.record_activity(some(&session)).unwrap_err().message, AWAY);
-        assert_eq!(vault.run_maintenance(some(&session), None).unwrap_err().message, AWAY);
+        assert_eq!(vault.list_entries(some(&session)).unwrap_err().kind, ErrorKind::Host(AWAY));
+        assert_eq!(vault.record_activity(some(&session)).unwrap_err().kind, ErrorKind::Host(AWAY));
+        assert_eq!(vault.run_maintenance(some(&session), None).unwrap_err().kind, ErrorKind::Host(AWAY));
         // withVaultSession checks the session first; handleControl checks the desktop first.
-        assert_eq!(vault.list_entries(some(&json!("stale-session"))).unwrap_err().message, error::CHANGED);
-        assert_eq!(vault.unlock(some(&json!("stale-session")), some(&password("x"))).unwrap_err().message, AWAY);
+        assert_eq!(vault.list_entries(some(&json!("stale-session"))).unwrap_err().kind, ErrorKind::Changed);
+        assert_eq!(vault.unlock(some(&json!("stale-session")), some(&password("x"))).unwrap_err().kind, ErrorKind::Host(AWAY));
         // The status and the lock stay available, as in the Electron app.
         assert_eq!(vault.status().unwrap()["isUnlocked"], true);
         vault.lock(some(&session)).unwrap();
         assert!(!vault.is_unlocked());
+    }
+
+    #[test]
+    fn nothing_is_handed_over_once_the_vault_is_locked() {
+        let (directory, _, v2) = v2_directory();
+        let vault = Vault::open(&directory.0).unwrap();
+        let session = id(&unlocked(&vault, s(&v2["masterPassword"])));
+        assert_eq!(vault.while_unlocked(some(&session), || 1).unwrap(), 1);
+
+        // A lock that comes in during the action waits until it is over.
+        let locked = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            vault
+                .while_unlocked(some(&session), || {
+                    scope.spawn(|| {
+                        vault.lock_for(LockReason::Manual);
+                        locked.store(true, Ordering::SeqCst);
+                    });
+                    std::thread::sleep(Duration::from_millis(50));
+                    assert!(!locked.load(Ordering::SeqCst));
+                })
+                .unwrap();
+        });
+        assert!(locked.load(Ordering::SeqCst));
+        assert!(vault.while_unlocked(some(&session), || panic!("the vault is locked")).is_err());
     }
 
     #[test]
@@ -1726,11 +1784,11 @@ mod tests {
         assert_eq!(written.as_deref(), Some("synthetic-copy"));
 
         let never = |_: &str, _: &dyn Fn() -> Result<()>| -> Result<()> { panic!("nothing may be written") };
-        assert_eq!(vault.copy_text(some(&session), Some(&json!(1)), never).unwrap_err().message, "コピーする内容は文字列で指定してください");
-        assert_eq!(vault.copy_text(some(&session), None, never).unwrap_err().message, "コピーする内容は文字列で指定してください");
+        assert_eq!(vault.copy_text(some(&session), Some(&json!(1)), never).unwrap_err().kind, ErrorKind::NotText { field: Field::ClipboardText });
+        assert_eq!(vault.copy_text(some(&session), None, never).unwrap_err().kind, ErrorKind::NotText { field: Field::ClipboardText });
         let large = json!("x".repeat(1024 * 1024 + 1));
         assert_eq!(vault.copy_text(some(&session), Some(&large), never).unwrap_err().status, 413);
-        assert_eq!(vault.copy_text(some(&json!("stale-session")), some(&json!("x")), never).unwrap_err().message, error::CHANGED);
+        assert_eq!(vault.copy_text(some(&json!("stale-session")), some(&json!("x")), never).unwrap_err().kind, ErrorKind::Changed);
 
         // A lock that arrives during the write fails the copy, so the desktop clears what it wrote.
         let result = vault.copy_text(some(&session), some(&json!("late")), |_, current| {
@@ -1738,10 +1796,10 @@ mod tests {
             vault.lock_for(LockReason::ScreenLock);
             current()
         });
-        assert_eq!(result.unwrap_err().message, error::LOCKED);
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Locked);
 
         let session = id(&unlocked(&vault, s(&v2["masterPassword"])));
         away.store(true, Ordering::SeqCst);
-        assert_eq!(vault.copy_text(some(&session), some(&json!("x")), never).unwrap_err().message, AWAY);
+        assert_eq!(vault.copy_text(some(&session), some(&json!("x")), never).unwrap_err().kind, ErrorKind::Host(AWAY));
     }
 }

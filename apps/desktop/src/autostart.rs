@@ -7,12 +7,12 @@
 //! test folder (CIPHER_VAULT_DATA_DIR) and would start the app on the real vault. The e2e build
 //! writes a file in its test folder instead, so the checks never touch the real entry.
 
+use crate::errors::DesktopError;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
 /// The argument the entry passes. The app then starts in the tray without showing its window.
 pub const ARGUMENT: &str = "--autostart";
-pub const FAILED: &str = "サインイン時の起動を設定できませんでした";
 
 pub struct Autostart {
     store: Store,
@@ -87,7 +87,7 @@ impl Autostart {
     }
 
     /// Puts back an entry read by `snapshot`, or removes the entry when there was none.
-    pub fn restore(&self, entry: Option<String>) -> Result<(), String> {
+    pub fn restore(&self, entry: Option<String>) -> Result<(), DesktopError> {
         if self.read() == entry {
             return Ok(());
         }
@@ -100,14 +100,14 @@ impl Autostart {
             #[cfg(feature = "e2e")]
             (Store::File(path), None) => std::fs::remove_file(path).map_err(|_| ()),
         };
-        result.map_err(|_| FAILED.to_string())
+        result.map_err(|_| DesktopError::AutostartFailed)
     }
 
-    pub fn set(&self, enabled: bool) -> Result<(), String> {
+    pub fn set(&self, enabled: bool) -> Result<(), DesktopError> {
         if enabled == self.enabled() {
             return Ok(());
         }
-        let command = self.command.as_deref().filter(|_| self.available()).ok_or(FAILED)?;
+        let command = self.command.as_deref().filter(|_| self.available()).ok_or(DesktopError::AutostartFailed)?;
         let result = match &self.store {
             Store::Registry { name } => {
                 if enabled { registry::write_run(name, command) } else { registry::delete_run(name) }
@@ -116,7 +116,7 @@ impl Autostart {
             #[cfg(feature = "e2e")]
             Store::File(path) => if enabled { std::fs::write(path, command) } else { std::fs::remove_file(path) }.map_err(|_| ()),
         };
-        result.map_err(|_| FAILED.to_string())
+        result.map_err(|_| DesktopError::AutostartFailed)
     }
 
     pub fn status(&self) -> Value {
@@ -190,7 +190,7 @@ mod tests {
         let autostart = Autostart::new("CIPHER VAULT", false, std::env::temp_dir());
         assert!(!autostart.available());
         assert_eq!(autostart.status(), json!({ "available": false, "enabled": false, "blocked": false }));
-        assert_eq!(autostart.set(true), Err(FAILED.to_string()));
+        assert_eq!(autostart.set(true), Err(DesktopError::AutostartFailed));
         assert_eq!(autostart.set(false), Ok(()), "turning off what is off changes nothing");
     }
 }

@@ -2,6 +2,7 @@
 //! Tauri does not expose these on Windows, so a hidden window on its own thread receives them.
 //! It must be a top-level window: message-only windows do not get broadcasts.
 
+use crate::errors::DesktopError;
 use cipher_vault_core::LockReason;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +19,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PWSTR, w};
 
-pub const LOCKED_MESSAGE: &str = "画面ロック・スリープ中は保管庫を操作できません。OSへ戻ってから解除してください";
 const SESSION_FLAG_LOCKED: i32 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,9 +63,9 @@ impl PowerGuard {
 
     /// `currently_locked` is a live query, so it also covers a lock whose notification never came.
     /// It is not stored: a missed unlock notification must not block the app until a restart.
-    pub fn check(&self, currently_locked: Option<bool>) -> Result<(), &'static str> {
+    pub fn check(&self, currently_locked: Option<bool>) -> Result<(), DesktopError> {
         let away = currently_locked == Some(true) || self.screen_locked.load(Ordering::SeqCst) || self.suspended.load(Ordering::SeqCst);
-        if away { Err(LOCKED_MESSAGE) } else { Ok(()) }
+        if away { Err(DesktopError::OsSessionUnavailable) } else { Ok(()) }
     }
 }
 
@@ -151,10 +151,10 @@ mod tests {
         let guard = PowerGuard::default();
         assert_eq!(guard.check(Some(false)), Ok(()));
         guard.observe(OsEvent::ScreenLock);
-        assert_eq!(guard.check(Some(false)), Err(LOCKED_MESSAGE));
+        assert_eq!(guard.check(Some(false)), Err(DesktopError::OsSessionUnavailable));
         guard.observe(OsEvent::Suspend);
         guard.observe(OsEvent::ScreenUnlock);
-        assert_eq!(guard.check(Some(false)), Err(LOCKED_MESSAGE), "still suspended");
+        assert_eq!(guard.check(Some(false)), Err(DesktopError::OsSessionUnavailable), "still suspended");
         guard.observe(OsEvent::Resume);
         assert_eq!(guard.check(Some(false)), Ok(()));
     }
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn a_lock_found_by_query_blocks_use_when_no_notification_arrived() {
         let guard = PowerGuard::default();
-        assert_eq!(guard.check(Some(true)), Err(LOCKED_MESSAGE));
+        assert_eq!(guard.check(Some(true)), Err(DesktopError::OsSessionUnavailable));
         assert_eq!(guard.check(Some(false)), Ok(()), "the query result is not remembered");
         assert_eq!(guard.check(None), Ok(()), "an unknown state does not block by itself");
     }

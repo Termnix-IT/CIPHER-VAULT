@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { byLastUsed, byName, byUpdated, loginIdOf, matchesSearch, primarySecretOf, sortFor } from "../apps/web/src/lib/entry-list.ts";
-import { GLOBAL_SHORTCUT_FORM, GLOBAL_SHORTCUT_IN_APP, globalShortcutOf, shortcutOf } from "../apps/web/src/lib/shortcuts.ts";
+import { globalShortcutOf, shortcutOf } from "../apps/web/src/lib/shortcuts.ts";
 
 const summary = (serviceName, extra = {}) => ({ id: serviceName, serviceName, loginId: `${serviceName}-id`, tags: [], updatedAt: "2026-01-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z", ...extra });
 const keys = (code, modifiers = {}) => ({ code, ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, ...modifiers });
@@ -57,15 +57,15 @@ test("the call-up key needs two or more of Ctrl, Alt and Shift and is spelled as
   assert.deepEqual(named("F11", { ctrlKey: true, altKey: true }), { text: "Ctrl+Alt+F11" });
   // With the Windows key code, the key is the one Windows will watch: Z on a German keyboard sits where Y is.
   assert.deepEqual(globalShortcutOf({ ...keys("KeyY", { altKey: true }), keyCode: 90 }), { text: "Ctrl+Alt+Z" });
-  assert.deepEqual(globalShortcutOf({ ...keys("Numpad1", { altKey: true }), keyCode: 97 }), { problem: GLOBAL_SHORTCUT_FORM });
+  assert.deepEqual(globalShortcutOf({ ...keys("Numpad1", { altKey: true }), keyCode: 97 }), { problem: "shortcutInvalid" });
   // Only modifiers so far: keep waiting for the key.
   assert.equal(named("ControlLeft", { ctrlKey: true }), null);
   assert.equal(named("ShiftRight", { ctrlKey: true, shiftKey: true }), null);
   for (const [code, modifiers] of [["KeyK", { ctrlKey: true }], ["F4", { altKey: true }], ["Space", { shiftKey: true }], ["KeyK", { ctrlKey: true, altKey: true, metaKey: true }],
     ["Tab", { ctrlKey: true, altKey: true }], ["F12", { ctrlKey: true, altKey: true }], ["F13", { ctrlKey: true, altKey: true }], ["Escape", { ctrlKey: true, shiftKey: true }], ["Numpad1", { ctrlKey: true, altKey: true }]]) {
-    assert.deepEqual(named(code, modifiers), { problem: GLOBAL_SHORTCUT_FORM }, code);
+    assert.deepEqual(named(code, modifiers), { problem: "shortcutInvalid" }, code);
   }
   // The app's own Ctrl+Shift keys would stop working inside the window.
-  assert.deepEqual(named("KeyC", { ctrlKey: true, shiftKey: true }), { problem: GLOBAL_SHORTCUT_IN_APP });
-  assert.deepEqual(named("KeyM", { ctrlKey: true, shiftKey: true }), { problem: GLOBAL_SHORTCUT_IN_APP });
+  assert.deepEqual(named("KeyC", { ctrlKey: true, shiftKey: true }), { problem: "shortcutReserved" });
+  assert.deepEqual(named("KeyM", { ctrlKey: true, shiftKey: true }), { problem: "shortcutReserved" });
 });

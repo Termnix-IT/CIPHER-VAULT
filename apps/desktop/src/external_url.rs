@@ -3,12 +3,12 @@
 //! addresses are opened, so a stored `file:`, `javascript:` or custom scheme can never start a
 //! program, and nothing from the entry (login ID, password) is ever added to the address.
 
+use crate::errors::DesktopError;
 use tauri::Url;
 
 /// Longer addresses are not web pages someone signs in to, and some programs cut them short.
 const MAX_URL_BYTES: usize = 2048;
 
-pub const REFUSED: &str = "開けるのは http:// か https:// で始まるWebのURLだけです";
 
 /// The address to open for `text`, or None when it is not a web address. A URL typed without a
 /// scheme, such as `example.com/login`, is read as https, as a browser's address bar reads it. Text
@@ -60,18 +60,18 @@ fn has_scheme(lower: &str) -> bool {
 
 /// Hands a checked address to the shell, which opens it in the default browser.
 #[cfg(not(feature = "e2e"))]
-pub fn open(url: &Url) -> Result<(), String> {
+pub fn open(url: &Url) -> Result<(), DesktopError> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, w};
     let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url.as_str()), None, None, SW_SHOWNORMAL) };
     // ShellExecuteW reports success with a value above 32.
-    if result.0 as isize > 32 { Ok(()) } else { Err("ブラウザでURLを開けませんでした".to_string()) }
+    if result.0 as isize > 32 { Ok(()) } else { Err(DesktopError::BrowserOpenFailed) }
 }
 
 /// The automated checks never open a browser. They see the address that would have been opened.
 #[cfg(feature = "e2e")]
-pub fn open(url: &Url) -> Result<(), String> {
+pub fn open(url: &Url) -> Result<(), DesktopError> {
     crate::trace(&format!("url-opened {url}"));
     Ok(())
 }

@@ -91,7 +91,7 @@ pub fn assess(rows: &[Row], now: i64, mut checkpoint: impl FnMut() -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::VaultError;
+    use crate::error::changed;
 
     const NOW: i64 = 1_793_923_200_000; // 2026-11-06T00:00:00.000Z
 
@@ -145,7 +145,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(checks, 3);
-        let stopped = assess(&rows, NOW, || Err(VaultError::conflict("changed")));
-        assert_eq!(stopped.err(), Some(VaultError::conflict("changed")));
+        let stopped = assess(&rows, NOW, || Err(changed()));
+        assert_eq!(stopped.err(), Some(changed()));
     }
 }

@@ -5,6 +5,8 @@
 
 #[path = "../src/clipboard.rs"]
 mod clipboard;
+#[path = "../src/errors.rs"]
+mod errors;
 #[path = "../src/windows_clipboard.rs"]
 mod windows_clipboard;
 

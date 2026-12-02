@@ -15,6 +15,8 @@
 // dialogs, never window.confirm, and a lock answers them with "no". The window keeps
 // refusing outside connections, navigation, new windows, downloads it did not make and ungranted
 // commands, the updater plugin's own commands included. Only synthetic passwords are used.
+// The screen changes language at once, also while locked, and dragging a password is refused until it is turned
+// on. Real drags need a person's mouse and are left to a check by hand.
 // Usage: node scripts/verify-tauri-shell.mjs <e2e-exe> <screenshot-directory>
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -32,7 +34,7 @@ const RELEASE_PAGE = "https://github.com/Termnix-IT/CIPHER-VAULT/releases/latest
 const PASSWORD = "synthetic-shell-check-password";
 const BACKUP_PASSPHRASE = "synthetic-shell-backup-passphrase";
 const NEW_PASSWORD = "synthetic-shell-changed-password";
-const AWAY_MESSAGE = "画面ロック・スリープ中は保管庫を操作できません。OSへ戻ってから解除してください";
+const AWAY_ERROR = "osSessionUnavailable";
 const CLIPBOARD_CLEAR_AFTER_MS = 30000;
 // The messages Windows sends for a screen lock and for sleep (WM_WTSSESSION_CHANGE, WM_POWERBROADCAST).
 const WM_POWERBROADCAST = 0x218, WM_WTSSESSION_CHANGE = 0x2b1;
@@ -165,6 +167,8 @@ const summonFile = path.join(base, "summon");
 const trayFile = path.join(base, "tray");
 mkdirSync(data);
 mkdirSync(downloads);
+// The texts looked for below are Japanese, whatever the language of the Windows that runs the check.
+writeFileSync(path.join(data, "window-prefs.json"), JSON.stringify({ language: "ja" }));
 const result = { startupRefusals: startupRefusals(base) };
 const { child, events, errors } = startE2eProcess(exe, PORT, { CIPHER_VAULT_E2E_DEBUG_PORT: String(PORT), CIPHER_VAULT_E2E_PROFILE: profile, CIPHER_VAULT_DATA_DIR: data, CIPHER_VAULT_E2E_DOWNLOADS: downloads, CIPHER_VAULT_E2E_SUMMON_FILE: summonFile, CIPHER_VAULT_E2E_TRAY_FILE: trayFile });
 let page;
@@ -289,7 +293,7 @@ try {
   assert.equal((await page.evaluate(`window.passwordManager.fetchEntry(${JSON.stringify(restored.id)}, ${JSON.stringify(restoredSession)})`)).password, generated);
   result.restoredThroughScreen = true;
   result.restoreIntoFullVault = await settle(page, `window.passwordManager.restoreBackup({ passphrase: ${JSON.stringify(BACKUP_PASSPHRASE)}, content: ${JSON.stringify(backupFile)} }, ${JSON.stringify(restoredSession)})`);
-  assert.deepEqual(result.restoreIntoFullVault, { error: "復元できるのは空の保管庫のみです" });
+  assert.deepEqual(result.restoreIntoFullVault, { error: "restoreRequiresEmptyVault" });
 
   // ---- The audit, through the screen. The generated password is strong and unique, and the entry has no URL.
   await menu(page, "ツール", "パスワードの点検");
@@ -352,7 +356,7 @@ try {
     svgImage: await settle(page, `window.passwordManager.setEntryIcon(${JSON.stringify(carried.id)}, { kind: "image", image: "data:image/svg+xml;base64,PHN2Zz4=" }, ${JSON.stringify(iconSession)})`),
     unknownEntry: await settle(page, `window.passwordManager.setEntryIcon("missing", { kind: "letter", color: "red" }, ${JSON.stringify(iconSession)})`)
   };
-  assert.deepEqual(result.entryIconRefusals, { svgImage: { error: "アイコンの形式が正しくありません" }, unknownEntry: { error: "エントリが見つかりません" } });
+  assert.deepEqual(result.entryIconRefusals, { svgImage: { error: "iconInvalid" }, unknownEntry: { error: "entryNotFound" } });
 
   // ---- The list pane folds to one column of icons from the title bar and remembers it.
   await click(page, '.app-menu-bar button[aria-label="一覧をアイコンだけにする"]');
@@ -470,8 +474,8 @@ try {
   result.autoLock = { minutes: usable.autoLockMinutes, idleTimeoutMs: usable.idleTimeoutMs, file: readFileSync(settingsFile, "utf8") };
   assert.deepEqual(result.autoLock, { minutes: 15, idleTimeoutMs: 900000, file: '{"autoLockMinutes":15}' }, "a new vault locks after 15 minutes");
   await menu(page, "ツール", "設定…");
-  await until("the settings", () => page.evaluate(`document.querySelector(".settings-dialog[open] select")?.value === "15"`));
-  await choose(page, ".settings-dialog select", "off");
+  await until("the settings", () => page.evaluate(`document.querySelector(".settings-dialog[open] #settings-auto-lock")?.value === "15"`));
+  await choose(page, "#settings-auto-lock", "off");
   await until("the warning", () => page.evaluate(`!!document.querySelector(".settings-warning")`));
   await screenshot(page, screenshotDirectory, "tauri-shell-settings");
   await click(page, '.settings-dialog button[type="submit"]');
@@ -479,7 +483,7 @@ try {
   assert.equal(readFileSync(settingsFile, "utf8"), '{"autoLockMinutes":null}');
   const settingSession = JSON.stringify((await status(page)).sessionId);
   result.autoLockRefused = await settle(page, `window.passwordManager.setAutoLock({ autoLockMinutes: 7 }, ${settingSession})`);
-  assert.deepEqual(result.autoLockRefused, { error: "自動ロックの時間が正しくありません" });
+  assert.deepEqual(result.autoLockRefused, { error: "autoLockDurationInvalid" });
   assert.equal((await settle(page, `window.passwordManager.setAutoLock({ autoLockMinutes: 15 }, ${settingSession})`)).value.idleTimeoutMs, 900000);
 
   const usableSession = JSON.stringify((await status(page)).sessionId);
@@ -492,8 +496,8 @@ try {
   for (const [name, entry] of Object.entries({ script: scriptUrl, file: fileUrl, credentials: credentialUrl, none: carried })) {
     result.urlRefusals[name] = await settle(page, `window.passwordManager.openEntryUrl(${JSON.stringify(entry.id)}, ${usableSession})`);
   }
-  const REFUSED_URL = "開けるのは http:// か https:// で始まるWebのURLだけです";
-  assert.deepEqual(result.urlRefusals, { script: { error: REFUSED_URL }, file: { error: REFUSED_URL }, credentials: { error: REFUSED_URL }, none: { error: "URLが登録されていません" } });
+  const REFUSED_URL = "urlRefused";
+  assert.deepEqual(result.urlRefusals, { script: { error: REFUSED_URL }, file: { error: REFUSED_URL }, credentials: { error: REFUSED_URL }, none: { error: "entryUrlMissing" } });
   assert.equal(events.some((event) => event.startsWith("url-opened ")), false, "a refused URL is never opened");
   for (const entry of [scriptUrl, fileUrl, credentialUrl]) await page.evaluate(`window.passwordManager.deleteEntry(${JSON.stringify(entry.id)}, ${usableSession})`);
   await menu(page, "項目", "一覧を更新");
@@ -593,9 +597,9 @@ try {
     result.hotkey.refused[name] = await settle(page, `window.passwordManager.setGlobalShortcut(${JSON.stringify({ shortcut, summonCompact: true })}, ${hotkeySession})`);
   }
   assert.deepEqual(result.hotkey.refused, {
-    oneModifier: { error: "呼び出しキーは、Ctrl・Alt・Shiftのうち2つ以上と、英数字・F1〜F11・Spaceのいずれかを組み合わせてください" },
-    inApp: { error: "このキーはアプリの中で使っているため選べません" },
-    spelling: { error: "呼び出しキーは、Ctrl・Alt・Shiftのうち2つ以上と、英数字・F1〜F11・Spaceのいずれかを組み合わせてください" }
+    oneModifier: { error: "shortcutInvalid" },
+    inApp: { error: "shortcutReserved" },
+    spelling: { error: "shortcutInvalid" }
   });
   result.hotkey.staleSession = await settle(page, `window.passwordManager.setGlobalShortcut({ shortcut: "Ctrl+Alt+Shift+F11", summonCompact: true }, "00000000-0000-4000-8000-000000000000")`);
   assert.ok(result.hotkey.staleSession.error, "another session cannot change the key");
@@ -745,7 +749,7 @@ try {
     sendOsMessage(osWindow, scenario.back);
     const back = await status(page);
     result.osEvents[scenario.name] = { reports: reportsSince(mark), awayReason: away.lockReason, refused: refused.error, backReason: back.lockReason };
-    assert.deepEqual(result.osEvents[scenario.name], { reports: [`vault-locked ${scenario.awayReason}`, "clipboard-clear", `vault-locked ${scenario.backReason}`], awayReason: scenario.awayReason, refused: AWAY_MESSAGE, backReason: scenario.backReason });
+    assert.deepEqual(result.osEvents[scenario.name], { reports: [`vault-locked ${scenario.awayReason}`, "clipboard-clear", `vault-locked ${scenario.backReason}`], awayReason: scenario.awayReason, refused: AWAY_ERROR, backReason: scenario.backReason });
     assert.equal(back.isUnlocked, false, "returning never unlocks by itself");
   }
 
@@ -774,7 +778,7 @@ try {
     await until(label, inTray);
   };
   result.tray = { settings: await page.evaluate("window.passwordManager.getDesktopSettings()") };
-  assert.deepEqual(result.tray.settings, { closeToTray: true, trayNotice: true, autostart: { available: true, enabled: false, blocked: false } }, "the tray is on by default, the start at sign-in off");
+  assert.deepEqual(result.tray.settings, { closeToTray: true, trayNotice: true, dragPassword: false, autostart: { available: true, enabled: false, blocked: false } }, "the tray is on by default, the start at sign-in off");
   await click(page, `button[data-entry-id="${carried.id}"]`);
   await until("the selected entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "画面で追加"`));
   assert.equal(await page.evaluate(`document.querySelector(".window-control--close").getAttribute("aria-label")`), "タスクトレイに格納");
@@ -822,7 +826,7 @@ try {
   writeFileSync(trayFile, "settings");
   await until("the settings from the tray", async () => await backFromTray() && await page.evaluate(`!!document.querySelector(".settings-dialog[open]")`));
   // The settings are switches named by their item's label.
-  const trayChecks = `[...document.querySelectorAll(".settings-dialog input[type=checkbox]")].slice(1).map((node) => [node.getAttribute("role"), document.getElementById(node.getAttribute("aria-labelledby")).textContent.trim(), node.checked, node.disabled])`;
+  const trayChecks = `[...document.querySelectorAll(".settings-dialog [aria-labelledby=settings-window] input[type=checkbox]")].map((node) => [node.getAttribute("role"), document.getElementById(node.getAttribute("aria-labelledby")).textContent.trim(), node.checked, node.disabled])`;
   await until("the tray settings read", () => page.evaluate(`!document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
   result.tray.settingsDialog = await page.evaluate(trayChecks);
   assert.deepEqual(result.tray.settingsDialog, [
@@ -833,7 +837,7 @@ try {
   await screenshot(page, screenshotDirectory, "tauri-shell-settings-tray");
   // The start at sign-in, turned on through the screen. The e2e build writes the entry it would add to
   // the registry into the test folder instead.
-  await page.evaluate(`[...document.querySelectorAll(".settings-dialog input[type=checkbox]")][3].click()`);
+  await click(page, '.settings-dialog input[aria-labelledby="settings-autostart-label"]');
   await click(page, '.settings-dialog button[type="submit"]');
   await until("the saved tray settings", async () => !(await page.evaluate(`!!document.querySelector("dialog[open]")`)));
   const autostartFile = path.join(data, "autostart-e2e.txt");
@@ -845,7 +849,7 @@ try {
     invalid: await settle(page, `window.passwordManager.setDesktopSettings({ closeToTray: "yes", trayNotice: true, autostart: false }, ${traySession})`)
   };
   assert.ok(result.tray.refused.otherSession.error, "another session cannot change them");
-  assert.deepEqual(result.tray.refused.invalid, { error: "タスクトレイと起動の設定が正しくありません" });
+  assert.deepEqual(result.tray.refused.invalid, { error: "desktopSettingsInvalid" });
   assert.equal((await page.evaluate(`window.passwordManager.setDesktopSettings({ closeToTray: true, trayNotice: true, autostart: false }, ${traySession})`)).autostart.enabled, false);
   assert.throws(() => statSync(autostartFile), "turning it off removes the entry");
   // The idle limit counts on while the window is in the tray, and bringing it back is not activity:
@@ -890,7 +894,7 @@ try {
   result.updates.install = await settle(page, "window.passwordManager.installUpdate(false)");
   result.updates.invalidInstall = await settle(page, `window.passwordManager.installUpdate("yes")`);
   result.updates.after = await settle(page, "window.passwordManager.getUpdateState()");
-  assert.deepEqual(result.updates, { ...result.updates, check: { value: null }, download: { value: null }, install: { value: null }, invalidInstall: { error: "Invalid update request" }, after: { value: unsupported } });
+  assert.deepEqual(result.updates, { ...result.updates, check: { value: null }, download: { value: null }, install: { value: null }, invalidInstall: { error: "invalidUpdateRequest" }, after: { value: unsupported } });
   // The plugin registers its own commands for the screen, but no capability grants them.
   for (const command of ["check", "download", "install", "download_and_install"]) {
     const refused = await settle(page, `window.__TAURI_INTERNALS__.invoke("plugin:updater|${command}", {})`);
@@ -944,10 +948,108 @@ try {
   assert.equal(result.outsideBlockedByPolicy, true);
   result.console = messages.filter((message) => !message.startsWith("verbose:"));
 
+  // ---- The display language: changed from the menu at once, without a session, and kept for the next start.
+  const language = () => page.evaluate("window.passwordManager.getLanguage()");
+  const shown = () => page.evaluate(`[document.documentElement.lang, document.querySelectorAll(".app-menu-trigger")[1].getAttribute("aria-label")]`);
+  result.language = { initial: await language(), refused: await settle(page, `window.passwordManager.setLanguage("fr")`) };
+  assert.deepEqual([result.language.initial.setting, result.language.initial.language], ["ja", "ja"]);
+  assert.deepEqual(result.language.refused, { error: "languageInvalid" });
+  assert.deepEqual(await shown(), ["ja", "項目"]);
+  await menu(page, "表示", "English");
+  await until("the screen in English", async () => (await shown()).join() === "en,Items");
+  assert.ok(events.includes("language en"), "the tray follows");
+  assert.equal(JSON.parse(readFileSync(prefsFile, "utf8")).language, "en");
+  const japanese = /[\u3040-\u30ff\u4e00-\u9fff]/;
+  result.language.englishErrors = await page.evaluate(`(async () => {
+    document.querySelector(".sidebar-add").click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const input = document.querySelector(".editor-field input");
+    input.form?.reportValidity?.();
+    const message = [...document.querySelectorAll(".editor-field input")].map((node) => node.validationMessage).find(Boolean) ?? "";
+    document.querySelector(".editor-actions button:not(.editor-save-btn)").click();
+    return message;
+  })()`);
+  assert.equal(result.language.englishErrors, "Fill in this field", "the form's own checks are translated too");
+  await until("the form closed", () => page.evaluate(`!document.querySelector(".editor-save-btn")`));
+  await menu(page, "Tools", "Settings…");
+  await until("the settings in English", () => screenHas(page, "Allow dragging passwords into fields"));
+  result.language.settings = await page.evaluate(`document.querySelector(".settings-dialog").innerText`);
+  // The languages are named in their own words, and nothing else is left in Japanese.
+  assert.equal(japanese.test(result.language.settings.replaceAll("日本語", "")), false, result.language.settings);
+  await sleep(500);
+  await screenshot(page, screenshotDirectory, "tauri-shell-settings-english");
+  await click(page, '.settings-dialog button[aria-label="Close"]');
+  await until("the settings closed", () => page.evaluate(`!document.querySelector("dialog[open]")`));
+  await sleep(500);
+  await screenshot(page, screenshotDirectory, "tauri-shell-english");
+  // On the lock screen too, where there is no session.
+  await page.evaluate(`window.passwordManager.lockVault(${JSON.stringify((await status(page)).sessionId)})`);
+  await until("the lock screen in English", () => page.evaluate(`!!document.querySelector('input[aria-label="Master password"]')`));
+  await screenshot(page, screenshotDirectory, "tauri-shell-lock-english");
+  result.language.lockScreen = await page.evaluate(`document.body.innerText`);
+  assert.equal(japanese.test(result.language.lockScreen), false, result.language.lockScreen);
+  await menu(page, "View", "日本語");
+  await until("the lock screen in Japanese", () => lockScreenShown(page));
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("unlocked again", async () => (await status(page)).isUnlocked && !(await lockScreenShown(page)));
+
+  // ---- Dragging a password: refused until the setting is on, for a login only, and never after a lock.
+  const DRAG_SWITCH = '.settings-dialog input[aria-labelledby="settings-drag-label"]';
+  const handles = () => page.evaluate(`document.querySelectorAll(".entry-view-field .drag-handle").length`);
+  const dragSession = (await status(page)).sessionId;
+  const draggable = await page.evaluate(`window.passwordManager.createEntry({ serviceName: "ドラッグの確認", loginId: "synthetic-drag-id", password: "synthetic-drag-password" }, ${JSON.stringify(dragSession)})`);
+  const apiKey = await page.evaluate(`window.passwordManager.createEntry({ type: "apiKey", serviceName: "ドラッグできないキー", apiKey: { key: "synthetic-drag-key" } }, ${JSON.stringify(dragSession)})`);
+  const drag = (id, session = dragSession) => settle(page, `window.passwordManager.dragEntryPassword(${JSON.stringify(id)}, ${JSON.stringify(session)})`);
+  const desktopSettings = () => page.evaluate("window.passwordManager.getDesktopSettings()");
+  await menu(page, "項目", "一覧を更新");
+  await until("the entry to drag", () => screenHas(page, "ドラッグの確認"));
+  await click(page, `button[data-entry-id="${draggable.id}"]`);
+  await until("the opened entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "ドラッグの確認"`));
+  result.drag = { initial: (await desktopSettings()).dragPassword, handles: await handles(), off: await drag(draggable.id),
+    otherSession: await settle(page, `window.passwordManager.setPasswordDrag(true, "00000000-0000-4000-8000-000000000000")`),
+    invalid: await settle(page, `window.passwordManager.setPasswordDrag("yes", ${JSON.stringify(dragSession)})`) };
+  assert.deepEqual(result.drag, { initial: false, handles: 1, off: { error: "dragDisabled" }, otherSession: { error: "changed" }, invalid: { error: "desktopSettingsInvalid" } },
+    "off by default: only the login ID has a handle, and the desktop refuses as well");
+  await menu(page, "ツール", "設定…");
+  await until("the drag setting", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && document.querySelector(${JSON.stringify(DRAG_SWITCH)})?.disabled === false`));
+  assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(DRAG_SWITCH)}).checked`), false);
+  await click(page, DRAG_SWITCH);
+  await until("the warning", () => page.evaluate(`!!document.querySelector(".settings-dialog[open] .settings-warning")`));
+  await sleep(500);
+  await screenshot(page, screenshotDirectory, "tauri-shell-settings-drag");
+  await click(page, '.settings-dialog button[type="submit"]');
+  await until("the password's handle", async () => !(await page.evaluate(`!!document.querySelector("dialog[open]")`)) && await handles() === 2);
+  assert.equal(JSON.parse(readFileSync(prefsFile, "utf8")).dragPassword, true);
+  mark = events.length;
+  // No mouse button is held here, so the drag ends before it could drop anything.
+  result.dragOn = { noButton: await drag(draggable.id), events: events.slice(mark).filter((event) => event.startsWith("password-drag")), apiKey: await drag(apiKey.id), unknown: await drag("00000000-0000-4000-8000-000000000000") };
+  assert.deepEqual(result.dragOn, { noButton: { value: false }, events: ["password-drag-started", "password-drag-ended false"], apiKey: { error: "passwordNotDraggable" }, unknown: { error: "entryNotFound" } });
+  assert.equal(await page.evaluate(`document.body.innerText.includes("synthetic-drag-password")`), false, "the password stays masked");
+  // A shown password cannot be dragged as selected text either, wherever the selection begins.
+  const textDrag = () => page.evaluate(`(() => { const event = new DragEvent("dragstart", { bubbles: true, cancelable: true }); document.querySelector(".entry-view-field:has(.secret-value) dt").dispatchEvent(event); return event.defaultPrevented ? "refused" : "allowed"; })()`);
+  result.textDrag = [await textDrag()];
+  for (let press = 0; press < 2; press += 1) await click(page, ".entry-view-field .password-visibility-btn");
+  await until("the shown password", () => screenHas(page, "synthetic-drag-password"));
+  result.textDrag.push(await textDrag());
+  await click(page, ".entry-view-field .password-visibility-btn");
+  await until("the hidden password", async () => !await screenHas(page, "synthetic-drag-password"));
+  assert.deepEqual(result.textDrag, ["allowed", "refused"]);
+  await sleep(500);
+  await screenshot(page, screenshotDirectory, "tauri-shell-drag-handle");
+  await page.evaluate(`window.passwordManager.lockVault(${JSON.stringify(dragSession)})`);
+  await until("the lock screen", () => lockScreenShown(page));
+  result.dragLocked = { drag: await drag(draggable.id), setting: await settle(page, `window.passwordManager.setPasswordDrag(false, ${JSON.stringify(dragSession)})`), handles: await handles() };
+  assert.deepEqual(result.dragLocked, { drag: { error: "locked" }, setting: { error: "locked" }, handles: 0 });
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("unlocked again", async () => (await status(page)).isUnlocked && !(await lockScreenShown(page)));
+  const lastSession = JSON.stringify((await status(page)).sessionId);
+  assert.equal((await page.evaluate(`window.passwordManager.setPasswordDrag(false, ${lastSession})`)).dragPassword, false);
+  assert.deepEqual(await settle(page, `window.passwordManager.dragEntryPassword(${JSON.stringify(draggable.id)}, ${lastSession})`), { error: "dragDisabled" });
+
   // ---- With the tray turned off, closing the window locks the vault, clears this app's copy and exits.
   await menu(page, "ツール", "設定…");
   // Waits for the opening, so the switch read is not the one left from the last time the dialog was open.
-  await until("the tray settings read", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && [...document.querySelectorAll(".settings-dialog input[type=checkbox]")].length === 4 && !document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
+  await until("the tray settings read", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && [...document.querySelectorAll(".settings-dialog input[type=checkbox]")].length === 5 && !document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
   await click(page, TRAY_SWITCH);
   await click(page, '.settings-dialog button[type="submit"]');
   await until("the close button that quits", () => page.evaluate(`!document.querySelector("dialog[open]") && document.querySelector(".window-control--close").getAttribute("aria-label") === "閉じる"`));

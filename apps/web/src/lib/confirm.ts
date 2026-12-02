@@ -5,6 +5,8 @@
 // afterwards that what they asked about still applies. Locking answers every open question with
 // "no" (dismissConfirms), so a question about the vault never stays on the lock screen.
 
+import { t } from "./i18n";
+
 export type ConfirmOptions = {
   title: string;
   message: string;
@@ -33,13 +35,16 @@ export function askConfirm(options: ConfirmOptions): Promise<boolean> {
   });
 }
 
-/** The question asked before unsaved input is dropped; `action` finishes "変更を破棄して…か？". */
-export function askDiscard(confirmLabel: string, action?: string) {
+/** What follows once unsaved input is dropped. */
+export type DiscardFor = "plain" | "lock" | "compact" | "create" | "quit" | "proceed" | "update";
+
+/** The question asked before unsaved input is dropped. */
+export function askDiscard(purpose: DiscardFor) {
   return askConfirm({
-    title: "保存していない変更があります",
-    message: action ? `変更を破棄して${action}か？` : "変更を破棄しますか？",
-    confirmLabel,
-    cancelLabel: "編集に戻る"
+    title: t.discard.title,
+    message: t.discard[purpose].message,
+    confirmLabel: t.discard[purpose].confirm,
+    cancelLabel: t.discard.keep
   });
 }
 

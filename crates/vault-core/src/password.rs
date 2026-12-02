@@ -1,11 +1,10 @@
 //! Password generation, following apps/api/src/services/password-service.ts and
 //! parseGenerationOptions. Ambiguous characters such as 0, O, 1 and l stay excluded.
 
-use crate::error::{Result, VaultError};
+use crate::error::{ErrorKind, Result, VaultError};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-const LENGTH_ERROR: &str = "パスワードの長さは12文字以上64文字以下で指定してください";
 const GROUPS: [(&str, &str); 4] = [
     ("includeUppercase", "ABCDEFGHJKLMNPQRSTUVWXYZ"),
     ("includeLowercase", "abcdefghijkmnopqrstuvwxyz"),
@@ -18,7 +17,7 @@ fn random_below(limit: usize) -> Result<usize> {
     let accepted = 256 - 256 % limit;
     loop {
         let mut byte = [0u8];
-        getrandom::fill(&mut byte).map_err(|_| VaultError::new(500, "パスワードを生成できませんでした"))?;
+        getrandom::fill(&mut byte).map_err(|_| VaultError::new(500, ErrorKind::PasswordGenerationFailed))?;
         if usize::from(byte[0]) < accepted {
             return Ok(usize::from(byte[0]) % limit);
         }
@@ -28,27 +27,27 @@ fn random_below(limit: usize) -> Result<usize> {
 /// `options` is the argument the screen sent; a missing one means the defaults, as in the app.
 pub fn generate_password(options: Option<&Value>) -> Result<Value> {
     let default = json!({});
-    let input = options.unwrap_or(&default).as_object().ok_or_else(|| VaultError::bad_request("入力はオブジェクトで指定してください"))?;
+    let input = options.unwrap_or(&default).as_object().ok_or_else(|| VaultError::bad_request(ErrorKind::InputNotObject))?;
     if !input.keys().all(|key| key == "length" || GROUPS.iter().any(|(field, _)| field == key)) {
-        return Err(VaultError::bad_request("未対応の入力項目があります"));
+        return Err(VaultError::bad_request(ErrorKind::UnsupportedInputFields));
     }
     let length = match input.get("length") {
         None => 20.0,
-        Some(value) => value.as_f64().ok_or_else(|| VaultError::bad_request(LENGTH_ERROR))?,
+        Some(value) => value.as_f64().ok_or_else(|| VaultError::bad_request(ErrorKind::GeneratedPasswordLengthInvalid))?,
     };
     if length.fract() != 0.0 || !(12.0..=64.0).contains(&length) {
-        return Err(VaultError::bad_request(LENGTH_ERROR));
+        return Err(VaultError::bad_request(ErrorKind::GeneratedPasswordLengthInvalid));
     }
     let mut groups = Vec::new();
     for (field, characters) in GROUPS {
         match input.get(field) {
             None | Some(Value::Bool(true)) => groups.push(characters.as_bytes()),
             Some(Value::Bool(false)) => {}
-            Some(_) => return Err(VaultError::bad_request("文字種の指定は真偽値で指定してください")),
+            Some(_) => return Err(VaultError::bad_request(ErrorKind::PasswordCharacterTypeNotBoolean)),
         }
     }
     if groups.is_empty() {
-        return Err(VaultError::bad_request("少なくとも1つの文字種を有効にしてください"));
+        return Err(VaultError::bad_request(ErrorKind::PasswordCharacterTypeRequired));
     }
     let combined: Vec<u8> = groups.concat();
     let mut generated = Zeroizing::new(Vec::with_capacity(length as usize));
@@ -84,14 +83,14 @@ mod tests {
 
     #[test]
     fn options_are_checked_like_the_app() {
-        let refused = |options: Value| generate_password(Some(&options)).unwrap_err().message;
-        assert_eq!(refused(json!({ "length": 11 })), LENGTH_ERROR);
-        assert_eq!(refused(json!({ "length": 12.5 })), LENGTH_ERROR);
-        assert_eq!(refused(json!({ "length": "20" })), LENGTH_ERROR);
-        assert_eq!(refused(json!({ "includeNumbers": 1 })), "文字種の指定は真偽値で指定してください");
-        assert_eq!(refused(json!({ "includeUppercase": false, "includeLowercase": false, "includeNumbers": false, "includeSymbols": false })), "少なくとも1つの文字種を有効にしてください");
-        assert_eq!(refused(json!({ "other": true })), "未対応の入力項目があります");
-        assert_eq!(refused(Value::Null), "入力はオブジェクトで指定してください");
+        let refused = |options: Value| generate_password(Some(&options)).unwrap_err().kind;
+        assert_eq!(refused(json!({ "length": 11 })), ErrorKind::GeneratedPasswordLengthInvalid);
+        assert_eq!(refused(json!({ "length": 12.5 })), ErrorKind::GeneratedPasswordLengthInvalid);
+        assert_eq!(refused(json!({ "length": "20" })), ErrorKind::GeneratedPasswordLengthInvalid);
+        assert_eq!(refused(json!({ "includeNumbers": 1 })), ErrorKind::PasswordCharacterTypeNotBoolean);
+        assert_eq!(refused(json!({ "includeUppercase": false, "includeLowercase": false, "includeNumbers": false, "includeSymbols": false })), ErrorKind::PasswordCharacterTypeRequired);
+        assert_eq!(refused(json!({ "other": true })), ErrorKind::UnsupportedInputFields);
+        assert_eq!(refused(Value::Null), ErrorKind::InputNotObject);
     }
 
     #[test]

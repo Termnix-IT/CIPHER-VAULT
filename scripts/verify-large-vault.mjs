@@ -5,7 +5,7 @@
 // Only synthetic data is used, and the user's vault is never opened.
 // Usage: node scripts/verify-large-vault.mjs <e2e-exe> [<screenshot-directory>]
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { connect, screenshot, sleep, startE2eProcess, until } from "./lib/webview-e2e.mjs";
@@ -157,6 +157,8 @@ async function measure(page, size) {
 const base = mkdtempSync(path.join(tmpdir(), "cipher-vault-large-"));
 const data = path.join(base, "data");
 mkdirSync(data);
+// The texts looked for below are Japanese, whatever the language of the Windows that runs the check.
+writeFileSync(path.join(data, "window-prefs.json"), JSON.stringify({ language: "ja" }));
 const { child, errors } = startE2eProcess(exe, PORT, { CIPHER_VAULT_E2E_DEBUG_PORT: String(PORT), CIPHER_VAULT_E2E_PROFILE: path.join(base, "profile"), CIPHER_VAULT_DATA_DIR: data });
 let page;
 try {

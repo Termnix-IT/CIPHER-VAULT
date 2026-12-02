@@ -9,7 +9,7 @@ use super::recovery_check;
 use super::state_files::{self, Retained};
 use super::{Active, Code, Context, Credentials, Outcome, Stop, failed, open_store, pointer, random, receipt, same};
 use crate::crypto::{self, CryptoError};
-use crate::error::VaultError;
+use crate::error::{ErrorKind, VaultError};
 use crate::files;
 use crate::input::{BACKUP_FILE_BYTES, BACKUP_PLAINTEXT_BYTES, MAX_ENTRIES};
 use crate::selection;
@@ -272,15 +272,16 @@ fn replace_checked(
     if page_size * page_count > SNAPSHOT_BYTES {
         return Err(Code::Capacity.into());
     }
-    let wrong = || VaultError::new(401, "保管庫の認証に失敗しました");
+    let wrong = || VaultError::new(401, ErrorKind::VaultAuthenticationFailed);
+    // The unlock guard counts authentication failures, and replace classifies the other statuses.
     let source_key = authenticate(&|| {
         let key = match crypto::unwrap_v2_root(source_store.password_slot(), credentials.master.as_bytes(), &source.vault_id, &source.key_id, 1) {
             Ok(key) => key,
             Err(CryptoError::Authentication) => return Err(wrong()),
-            Err(_) => return Err(VaultError::new(503, "")),
+            Err(_) => return Err(VaultError::new(503, ErrorKind::MaintenanceFailed)),
         };
         if active().is_err() {
-            return Err(VaultError::conflict(""));
+            return Err(VaultError::conflict(ErrorKind::MaintenanceBusy));
         }
         if key.as_slice() != owner_key { Err(wrong()) } else { Ok(key) }
     })?;

@@ -3,7 +3,7 @@
 //! id, so a request started before the lock can no longer finish.
 
 use crate::crypto::Secret;
-use crate::error::{Result, VaultError, changed, locked};
+use crate::error::{ErrorKind, Result, VaultError, changed, locked};
 use serde_json::Value;
 use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
@@ -85,7 +85,7 @@ pub struct Session {
 pub fn parse_session_id(value: Option<&Value>) -> Result<String> {
     match value.and_then(Value::as_str) {
         Some(id) if !id.is_empty() && id.len() <= SESSION_ID_BYTES => Ok(id.to_string()),
-        _ => Err(VaultError::conflict("保管庫の状態を再取得してください")),
+        _ => Err(VaultError::conflict(ErrorKind::SessionIdInvalid)),
     }
 }
 
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn session_ids_must_be_short_non_empty_text() {
-        let refused = VaultError::conflict("保管庫の状態を再取得してください");
+        let refused = VaultError::conflict(ErrorKind::SessionIdInvalid);
         for value in [None, Some(Value::Null), Some(Value::from(1)), Some(Value::from("")), Some(Value::from("x".repeat(129)))] {
             assert_eq!(parse_session_id(value.as_ref()).unwrap_err(), refused, "{value:?}");
         }

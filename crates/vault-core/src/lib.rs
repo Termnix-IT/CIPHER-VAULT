@@ -1,7 +1,7 @@
 //! The CIPHER VAULT core for the Rust app. It was ported from the TypeScript services of the
-//! Electron app and returns the same results and messages, so the formats and the screen did not
-//! change. Those services were removed after v0.9.0; the TypeScript files and functions that the
-//! module comments name are in `apps/api` and `apps/electron` at the git tag v0.9.0.
+//! Electron app. Errors carry stable codes so the screen can translate them. The TypeScript
+//! services were removed after v0.9.0. The files and functions named in the module comments are in
+//! `apps/api` and `apps/electron` at the git tag v0.9.0.
 
 pub mod audit;
 pub mod backup;
