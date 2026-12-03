@@ -12,12 +12,13 @@
 
 Windowsのデスクトップアプリで、Tauri 2 + Rust、React + Vite、SQLite（rusqlite）を使用する。v0.9.0でElectron版から切り替え、その後にElectron版（`apps/electron`）・Node.jsのサービス（`apps/api`）・Web/API版を削除した。削除したコードが必要なら、タグ `v0.9.0` を参照する。設計判断は [設計](docs/設計.md#rust版の設計判断) を正とする。
 
-- `crates/vault-core/`: Tauriに依存しない中核。暗号形式、保存、セッション、初期設定・解除・ロック、自動ロック時間の設定（`settings.rs`、保存先は `app-settings.json`）、エントリ操作、パスワード生成、バックアップ、監査、新規作成・鍵更新・リセット・復旧、リカバリーキー（`recovery_key.rs`・`vault/recovery.rs`）を受け持つ。入力もここで検証する。画面に表示する文言は持たず、失敗時は `error.rs` のコードで返す。一覧のアイコン・お気に入り・最終利用日時は各エントリの中に暗号化して保存する。`icons.rs` は、アイコンの検査と、v1.0.1までの別ファイルの取り込みを受け持つ。
+- `crates/vault-core/`: Tauriに依存しない中核。暗号形式、保存、セッション、初期設定・解除・ロック、自動ロック時間の設定（`settings.rs`、保存先は `app-settings.json`）、エントリ操作、パスワード生成、バックアップ、監査、新規作成・鍵更新・リセット・復旧、リカバリーキー（`recovery_key.rs`・`vault/recovery.rs`）、Windows Helloでの解除に使う鍵と状態（`quick_unlock.rs`・`vault/quick_unlock.rs`）を受け持つ。入力もここで検証する。画面に表示する文言は持たず、失敗時は `error.rs` のコードで返す。一覧のアイコン・お気に入り・最終利用日時は各エントリの中に暗号化して保存する。`icons.rs` は、アイコンの検査と、v1.0.1までの別ファイルの取り込みを受け持つ。
 - `apps/desktop/`: Tauriのデスクトップアプリ。画面に公開するコマンドは `build.rs` の一覧と `tauri.conf.json` の `capabilities` の両方に書く（タイトルバー用のTauri本体のウィンドウ操作は `capabilities` だけに個別に書く）。CSPは `packages/shared/src/renderer-policy.ts` と `tauri.conf.json` の `csp` を同じ文字列にする。クリップボード、登録URLを既定のブラウザで開く処理（`external_url.rs`、http/httpsだけ）、コンパクト表示と最前面のウィンドウ操作、画面ロック・スリープとの連動、多重起動の防止、タスクトレイへの常駐（`tray.rs`）、サインイン時の起動（`autostart.rs`、HKCUのRunキー）、Electron版が起動しているときの起動拒否、署名付きの手動更新もここが受け持つ。setupは `windows/installer-hooks.nsh` でElectron版を削除する。
 - `apps/desktop/src/desktop-api.js`: 画面の `window.passwordManager` を用意し、各メソッドをコマンドへ渡す。
 - `apps/desktop/src/global_hotkey.rs` と `window_prefs.rs`: ウィンドウを呼び出すシステム全体のキーと、コンパクト表示のサイズ・位置、タスクトレイへの格納と通知の設定を扱う。設定はデータディレクトリの `window-prefs.json` に保存する。
 - `apps/desktop/src/errors.rs` と `i18n.rs`: デスクトップ側のエラーコードと、トレイ・保存ダイアログなどWindowsが表示する日英の文言を持つ。
 - `apps/desktop/src/password_drag.rs`: ログインのパスワードのドラッグ（初期状態は無効）。値は画面に渡さず、ロックの経路（`lock_and_clear` など）から `cancel` を呼んで消す。ロックの経路を増やすときは、そこからも `cancel` を呼ぶ。
+- `apps/desktop/src/windows_hello.rs`: Windows Helloの確認と署名を受け持つ。署名と鍵は画面に渡さない。`GetAttestationAsync` など外部と通信しうるAPIは使わない。ロックの経路を増やすときは、そこからも確認の取り消しを呼ぶ。自動試験では本物の確認画面を出さず、`e2e` 機能の偽物を使う。
 - `apps/desktop/src/recovery_kit.rs`: リカバリーキーを、本人が保存ダイアログで選んだ場所へテキストで保存する。キーそのものは、DB・ログ・保管庫のデータフォルダに書き込まない。
 - `apps/web/src/lib/i18n/`: 画面の日英の文言とエラーの文言。画面のコードに文言を直接書かず、`ja.ts` と `en.ts` の両方に足す。エラーコードを足すときは `packages/shared/src/error-codes.json` と両方の言語の文言を揃える。
 - `apps/web/src/lib/api.ts`: `window.passwordManager` を呼ぶ。保管庫の処理は持たない。
@@ -50,7 +51,7 @@ Windowsのデスクトップアプリで、Tauri 2 + Rust、React + Vite、SQLit
 - コード変更は対象ビルドを実行する。Rustの変更は `npm run test:rust` と `cargo clippy --workspace --all-targets -- -D warnings`、画面・共通型の変更は `npm run test:web` と `npm run test:tauri-shell` を実行する。一覧・検索・表示の処理を変えたときは `npm run test:large-vault` も実行する。
 - 更新・配布の変更は `npm run test:tauri-update` と `npm run package:tauri` を実行する。
 - `installer-hooks.nsh`（Electron版の削除）を変えたときは、タグ `v0.9.0` の作業ツリーに変更したフックを置いて `npm run test:tauri-migration` を実行し、移行を確かめる。
-- UIを変更したときは、影響を受ける操作を確認し、ビルドが成功したことと画面を確認したことを区別して報告する。見た目が変わる変更では、合成データを使い、変更前と変更後にシンプルとルミナスの両方のデザイン、日本語と英語の両方の表示で同じ画面のスクリーンショットを撮り、変わった点を挙げて報告する（スクリーンショットはコミットしない）。実際の画面ロック・スリープ、貼り付け、Win+V、保存ダイアログは自動試験で確かめられないので、手で確認したかどうかを区別して報告する。
+- UIを変更したときは、影響を受ける操作を確認し、ビルドが成功したことと画面を確認したことを区別して報告する。見た目が変わる変更では、合成データを使い、変更前と変更後にシンプルとルミナスの両方のデザイン、日本語と英語の両方の表示で同じ画面のスクリーンショットを撮り、変わった点を挙げて報告する（スクリーンショットはコミットしない）。実際の画面ロック・スリープ、貼り付け、Win+V、保存ダイアログ、Windows Helloの確認画面は自動試験で確かめられないので、手で確認したかどうかを区別して報告する。
 - テストは一時フォルダを使う。利用中の `%APPDATA%\CIPHER VAULT`、残っている `apps/api/data`・`release/data` を初期化・上書きしない。
 - DB、ジャーナル、個人情報、検証用ログをコミットしない。内部資料、未確定の計画、個人メモはリポジトリに含めない。
 - パスワード・メモは一覧に含めない。
