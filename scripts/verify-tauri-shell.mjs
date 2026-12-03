@@ -554,7 +554,9 @@ try {
   await press(page, "KeyF", "f", 70, CTRL);
   await until("the search focus", () => page.evaluate(`document.activeElement?.classList.contains("search-input")`));
   await click(page, urlRow);
-  await until("the selected entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "URLあり"`));
+  // Its title is there before the click, so the values below it are waited for too: they come back after a load.
+  await until("the selected entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "URLあり"
+    && !!document.querySelector('.entry-view-field button[aria-label="パスワードをコピー"]')`));
 
   // Concealed, as on the way back from the tray: what is not drawn yet takes no keys, neither the
   // shortcuts nor a press of the button that had the focus.
