@@ -7,8 +7,11 @@
 //! Before each operation, and again under the write lock, the data directory must still select
 //! the same file; otherwise the vault fails closed until the app restarts, as in the TypeScript app.
 
+mod quick_unlock;
 mod recovery;
 mod switch;
+
+pub use quick_unlock::{QuickChallenge, QuickEnrollment};
 
 use crate::audit;
 use crate::backup;
@@ -103,6 +106,9 @@ pub struct Vault {
     root: PathBuf,
     storage: RwLock<Arc<Storage>>,
     session: Mutex<Session>,
+    quick: Mutex<quick_unlock::QuickState>,
+    retired: Mutex<Vec<String>>,
+    finishing_quick: AtomicBool,
     guard: UnlockGuard,
     clock: Clock,
     failed: AtomicBool,
@@ -120,7 +126,7 @@ struct Busy<'a>(&'a AtomicBool);
 
 impl<'a> Busy<'a> {
     fn claim(flag: &'a AtomicBool) -> Option<Self> {
-        (!flag.swap(true, Ordering::SeqCst)).then_some(Self(flag))
+        (!flag.swap(true, Ordering::SeqCst)).then(|| Self(flag))
     }
 }
 
@@ -213,7 +219,11 @@ impl Vault {
         session.set_idle_timeout(settings::read(&root));
         session.lock(LockReason::Manual);
         let session = Mutex::new(session);
-        Ok(Self { root, storage, session, guard: UnlockGuard::default(), clock, failed: AtomicBool::new(false), writing: AtomicBool::new(false), backing_up: AtomicBool::new(false), auditing: AtomicBool::new(false), switching: AtomicBool::new(false), availability: OnceLock::new(), #[cfg(test)] context_checks: Default::default() })
+        let vault = Self { root, storage, session, quick: Default::default(), retired: Default::default(), finishing_quick: AtomicBool::new(false),
+            guard: UnlockGuard::default(), clock, failed: AtomicBool::new(false), writing: AtomicBool::new(false), backing_up: AtomicBool::new(false),
+            auditing: AtomicBool::new(false), switching: AtomicBool::new(false), availability: OnceLock::new(), #[cfg(test)] context_checks: Default::default() };
+        vault.session_at(|session, _| vault.refresh_quick(&vault.storage(), session));
+        Ok(vault)
     }
 
     fn now(&self) -> Stamp {
@@ -231,6 +241,16 @@ impl Vault {
 
     fn storage(&self) -> Arc<Storage> {
         self.storage.read().unwrap().clone()
+    }
+
+    fn replace_storage(&self, opened: Storage, lock: bool) -> Arc<Storage> {
+        self.session_at(|session, _| {
+            if lock {
+                session.lock(LockReason::Manual);
+            }
+            self.refresh_quick(&opened, session);
+            std::mem::replace(&mut *self.storage.write().unwrap(), Arc::new(opened))
+        })
     }
 
 /// Sets the desktop's check once, before the screen can call anything. Returns false when one was
@@ -313,7 +333,7 @@ impl Vault {
 
     /// getVaultStatus
     pub fn status(&self) -> Result<Value> {
-        let (state, idle_timeout, storage, recovery) = self.session_at(|session, now| {
+        let (state, idle_timeout, storage, recovery, quick) = self.session_at(|session, now| {
             let storage = self.storage();
             let recovery = match &*storage {
                 Storage::V2 { recovery_slot_id, .. } => Some(match recovery_slot_id.lock().unwrap().as_deref() {
@@ -322,7 +342,9 @@ impl Vault {
                 }),
                 _ => None,
             };
-            (session.state(now), session.idle_timeout(), storage, recovery)
+            let state = session.state(now);
+            let quick = recovery.as_ref().map(|_| self.quick.lock().unwrap().status(session.quick.is_some()));
+            (state, session.idle_timeout(), storage, recovery, quick)
         });
         let maintenance = match &*storage {
             Storage::Empty { .. } | Storage::V2 { .. } => json!({ "state": "ready", "format": "v2" }),
@@ -346,6 +368,9 @@ impl Vault {
         status["maintenance"] = maintenance;
         if let Some(recovery) = recovery {
             status["recoveryKey"] = recovery;
+        }
+        if let Some(quick) = quick {
+            status["windowsHello"] = quick;
         }
         if matches!(*storage, Storage::Empty { legacy_found: true }) {
             status["legacyVaultFound"] = json!(true);
@@ -379,6 +404,7 @@ impl Vault {
     fn install_key(&self, expected: &str, key: Secret) -> Result<()> {
         self.session_at(|session, now| {
             session.require_generation(expected, now)?;
+            session.quick = None;
             session.unlock(key, now);
             Ok(())
         })
@@ -535,13 +561,13 @@ impl Vault {
                     Err(maintenance::Stop::Error(error)) => return Err(error),
                     Err(_) => {
                         // A selection that was only partly written is found again here.
-                        *self.storage.write().unwrap() = Arc::new(open_storage(&self.root).unwrap_or_else(|_| recovery_required(&self.root)));
+                        self.replace_storage(open_storage(&self.root).unwrap_or_else(|_| recovery_required(&self.root)), false);
                         return Err(VaultError::new(500, ErrorKind::VaultCreationFailed));
                     }
                 };
                 let opened = open_storage(&self.root)?;
                 let ready = matches!(opened, Storage::V2 { .. });
-                *self.storage.write().unwrap() = Arc::new(opened);
+                self.replace_storage(opened, false);
                 if !ready {
                     return Err(self.fail());
                 }
@@ -570,6 +596,7 @@ impl Vault {
         let password = Zeroizing::new(input::parse_master_password(payload, false)?);
         self.guard.run(|| self.now().monotonic, || {
             let settle = || -> Result<()> {
+                self.assert_maintenance_ready()?;
                 self.require_generation(intent)?;
                 self.assert_current()
             };
@@ -585,23 +612,28 @@ impl Vault {
                 }
             };
             settle()?;
-            let verified = {
-                let store = store.lock().unwrap();
-                store.entries().and_then(|entries| {
-                    entries.iter().try_for_each(|(id, _)| match store.read(&root, id)? {
-                        Some(_) => Ok(()),
-                        None => Err(StoreError::Conflict),
-                    })
-                })
-            };
+            let master = self.now();
+            let verified = Self::authenticate_entries(store, &root);
             settle()?;
-            match verified {
-                Ok(()) => {}
-                Err(StoreError::Conflict) => return Err(not_found()),
-                Err(_) => return Err(self.fail()),
-            }
-            self.install_key(intent, root)
+            self.check_entry_authentication(verified)?;
+            self.install_master_unlock(intent, root, master)
         })
+    }
+
+    fn authenticate_entries(store: &Mutex<V2Store>, root: &[u8]) -> std::result::Result<(), StoreError> {
+        let store = store.lock().unwrap();
+        store.entries()?.iter().try_for_each(|(id, _)| match store.read(root, id)? {
+            Some(_) => Ok(()),
+            None => Err(StoreError::Conflict),
+        })
+    }
+
+    fn check_entry_authentication(&self, verified: std::result::Result<(), StoreError>) -> Result<()> {
+        match verified {
+            Ok(()) => Ok(()),
+            Err(StoreError::Conflict) => Err(not_found()),
+            Err(_) => Err(self.fail()),
+        }
     }
 
     // ---- List icons. Each entry carries its own (format 4).
@@ -932,28 +964,30 @@ impl Vault {
 
     /// withBackupKey in backup-service.ts: one backup at a time, and the vault must still be
     /// unlocked by the same session once the slow key derivation is done.
-    fn with_backup_key<T>(&self, passphrase: &str, salt: &[u8], action: impl FnOnce(&Secret) -> Result<T>) -> Result<T> {
-        self.require_unlocked_vault(None)?;
+    fn with_backup_key<T>(&self, session: &str, passphrase: &str, salt: &[u8], action: impl FnOnce(&Secret) -> Result<T>) -> Result<T> {
+        self.require_unlocked_vault(Some(session))?;
         let _busy = Busy::claim(&self.backing_up).ok_or_else(|| VaultError::conflict(ErrorKind::BackupBusy))?;
-        let session = self.require_unlocked(None)?;
         let key = crypto::derive_strong_key(passphrase.as_bytes(), salt).map_err(|_| VaultError::new(500, ErrorKind::KeyDerivationFailed))?;
         self.require_unlocked_vault(None)?;
-        self.require_unlocked(Some(&session))?;
+        self.require_unlocked(Some(session))?;
         let result = action(&key)?;
-        self.require_unlocked_vault(Some(&session))?;
+        self.require_unlocked_vault(Some(session))?;
         Ok(result)
     }
 
     /// exportBackup: every entry, sealed with a key from the passphrase, as a `.cvault` file the
     /// screen saves.
     pub fn export_backup(&self, session_id: Option<&Value>, payload: Option<&Value>) -> Result<Value> {
-        self.with_session(session_id, |_| {
+        self.with_session(session_id, |expected| {
             self.require_unlocked_vault(None)?;
+            let input = input::record(payload, &["masterPassword", "passphrase"])?;
+            let password = input::master_password_text(input.get("masterPassword"), false)?;
             let (passphrase, _) = input::parse_backup_payload(payload, false)?;
             let passphrase = Zeroizing::new(passphrase);
+            let store = self.store()?;
+            self.guard.run(|| self.now().monotonic, || self.authenticate_master(expected, &store, password).map(|_| ()))?;
             let salt = random_bytes::<16>()?;
-            self.with_backup_key(&passphrase, salt.as_ref(), |key| {
-                let store = self.store()?;
+            self.with_backup_key(expected, &passphrase, salt.as_ref(), |key| {
                 let entries = self.v2_entries(&store)?;
                 if entries.len() > MAX_ENTRIES {
                     return Err(VaultError::bad_request(ErrorKind::BackupEntryLimit));
@@ -967,7 +1001,7 @@ impl Vault {
     /// restoreBackup: only into an empty vault, keeping each entry's id and dates. Every backup
     /// version, also one an earlier release wrote, comes into the current format.
     pub fn restore_backup(&self, session_id: Option<&Value>, payload: Option<&Value>) -> Result<Value> {
-        self.with_session(session_id, |_| {
+        self.with_session(session_id, |expected| {
             self.require_unlocked_vault(None)?;
             let (passphrase, content) = input::parse_backup_payload(payload, true)?;
             let passphrase = Zeroizing::new(passphrase);
@@ -975,7 +1009,7 @@ impl Vault {
                 return Err(VaultError::conflict(ErrorKind::RestoreRequiresEmptyVault));
             }
             let envelope = backup::parse(&content.unwrap_or_default())?;
-            self.with_backup_key(&passphrase, &envelope.salt, |key| {
+            self.with_backup_key(expected, &passphrase, &envelope.salt, |key| {
                 let entries = backup::decode(&envelope, key)?;
                 self.restore_entries(&entries)
             })
@@ -1492,7 +1526,7 @@ mod tests {
         assert_metadata(&edited);
 
         let passphrase = "synthetic-backup-passphrase";
-        let exported = vault.export_backup(some(&session), some(&json!({ "passphrase": passphrase }))).unwrap();
+        let exported = vault.export_backup(some(&session), some(&json!({ "masterPassword": MASTER, "passphrase": passphrase }))).unwrap();
         assert_eq!(backup::parse(s(&exported["content"])).unwrap().version, 5);
         let (_restored_directory, restored, restored_session) = created();
         assert_eq!(restored.restore_backup(some(&restored_session), some(&json!({ "passphrase": passphrase, "content": exported["content"] }))).unwrap(),
@@ -1577,7 +1611,7 @@ mod tests {
         };
         let (list, listing) = checks(&|| vault.list_entries(some(&session)).unwrap());
         assert_eq!(list["items"].as_array().unwrap().len(), 31);
-        let (backup, exporting) = checks(&|| vault.export_backup(some(&session), some(&json!({ "passphrase": "synthetic-backup-passphrase" }))).unwrap());
+        let (backup, exporting) = checks(&|| vault.export_backup(some(&session), some(&json!({ "masterPassword": v2["masterPassword"], "passphrase": "synthetic-backup-passphrase" }))).unwrap());
         let (audit, auditing) = checks(&|| vault.audit_vault(some(&session)).unwrap());
         assert_eq!(audit["total"], 31);
         // One check per entry would be at least 31 each; the scrypt of the backup takes a moment.

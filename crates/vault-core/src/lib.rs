@@ -12,6 +12,7 @@ pub mod icons;
 pub mod input;
 pub mod maintenance;
 pub mod password;
+mod quick_unlock;
 pub mod recovery_key;
 pub mod selection;
 pub mod session;

@@ -124,7 +124,17 @@ export type VaultStatus = VaultSessionState & {
   maintenance?: VaultMaintenanceState;
   /** Read while locked too, so the lock screen knows whether a recovery key can be used. */
   recoveryKey?: RecoveryKeyState;
+  /** Read while locked too, so the lock screen knows whether Windows Hello can open the vault. */
+  windowsHello?: WindowsHelloState;
 };
+
+/** How long after the master password was last entered it is needed again. null asks for it only after the app starts. */
+export const HELLO_MAX_AGE_HOURS = [12, 24, 168] as const;
+export type HelloMaxAgeHours = typeof HELLO_MAX_AGE_HOURS[number] | null;
+/** invalid: it was turned on but can no longer be used. ready: Windows Hello can open the vault now, without the master password. */
+export type WindowsHelloState = { state: "off" } | { state: "invalid" } | { state: "on"; ready: boolean; maxAgeHours: HelloMaxAgeHours };
+export type WindowsHelloAvailability = { available: true } | { available: false; reason: "notSetUp" | "noTpm" };
+export type WindowsHelloPayload = { masterPassword: string; maxAgeHours: HelloMaxAgeHours };
 
 /** keyId is a short name for telling written-down keys apart. It is not secret. */
 export type RecoveryKeyState = { enabled: boolean; keyId?: string };
@@ -196,6 +206,12 @@ export type PasswordManagerDesktopApi = {
   /** Asks where to save the prepared key as a text file. */
   saveRecoveryKey: (payload: PreparedRecoveryKeyPayload, sessionId: string) => Promise<{ saved: boolean }>;
   disableRecoveryKey: (payload: RecoveryKeyAuthorizationPayload, sessionId: string) => Promise<VaultStatus>;
+  /** Whether Windows Hello can be used on this PC. Needs no session. */
+  getHelloAvailability: () => Promise<WindowsHelloAvailability>;
+  unlockWithHello: (sessionId: string) => Promise<VaultStatus>;
+  enableHello: (payload: WindowsHelloPayload, sessionId: string) => Promise<VaultStatus>;
+  setHelloMaxAge: (payload: WindowsHelloPayload, sessionId: string) => Promise<VaultStatus>;
+  disableHello: (payload: RecoveryKeyAuthorizationPayload, sessionId: string) => Promise<VaultStatus>;
   fetchEntries: (sessionId: string) => Promise<{ items: VaultEntrySummary[] }>;
   fetchEntry: (id: string, sessionId: string) => Promise<VaultEntry>;
   createEntry: (payload: VaultEntryUpsertPayload, sessionId: string) => Promise<VaultEntry>;
@@ -231,9 +247,9 @@ export type PasswordManagerDesktopApi = {
   setAlwaysOnTop: (onTop: boolean) => Promise<void>;
 };
 
-export type BackupExportPayload = { passphrase: string };
+export type BackupExportPayload = { masterPassword: string; passphrase: string };
 export type BackupFile = { fileName: string; content: string };
-export type BackupRestorePayload = BackupExportPayload & { content: string };
+export type BackupRestorePayload = { passphrase: string; content: string };
 export type AuditIssue = "weak" | "duplicate" | "oldPassword" | "missingUrl" | "staleEntry";
 export type SecurityAudit = {
   score: number | null;

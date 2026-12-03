@@ -30,6 +30,7 @@ mod updates;
 #[cfg_attr(feature = "e2e", allow(dead_code))]
 mod webview_hardening;
 mod window_prefs;
+mod windows_hello;
 // Left out of the e2e build, so that build cannot reach the real clipboard at all.
 #[cfg(not(feature = "e2e"))]
 mod windows_clipboard;
@@ -51,6 +52,7 @@ use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use updates::Updates;
 use window_prefs::{CompactBounds, WindowPrefs};
+use windows_hello::{Availability as HelloAvailability, HelloError, HelloPort};
 use zeroize::Zeroize;
 
 type Shared = Arc<Vault>;
@@ -76,6 +78,8 @@ struct Desktop {
     vault: Shared,
     clipboard: ExpiringClipboard,
     drag: PasswordDrag,
+    hello: Box<dyn HelloPort>,
+    hello_busy: AtomicBool,
     language: CurrentLanguage,
     power: PowerGuard,
     quitting: AtomicBool,
@@ -99,6 +103,8 @@ impl Desktop {
             vault,
             clipboard: ExpiringClipboard::new(clipboard_port()),
             drag,
+            hello: windows_hello::port(),
+            hello_busy: AtomicBool::new(false),
             language: CurrentLanguage::new(prefs.language.language()),
             power: PowerGuard::default(),
             quitting: AtomicBool::new(false),
@@ -116,6 +122,7 @@ impl Desktop {
     fn lock_and_clear(&self, reason: LockReason) {
         trace(&format!("vault-locked {}", reason.as_str()));
         self.vault.lock_for(reason);
+        self.hello.cancel();
         self.drag.cancel();
         self.clipboard.clear_owned();
         self.report_state();
@@ -136,6 +143,7 @@ impl Desktop {
         trace(&format!("quit-requested {source}"));
         // From here on, closing the window quits rather than going to the tray.
         self.quitting.store(true, Ordering::SeqCst);
+        self.hello.cancel();
         self.drag.cancel();
         if let Some(app) = self.app.get() {
             app.exit(0);
@@ -149,6 +157,7 @@ impl Desktop {
         if self.reported_unlocked.swap(unlocked, Ordering::SeqCst) == unlocked {
             return;
         }
+        self.hello.cancel();
         trace(&format!("tray-state {}", if unlocked { "unlocked" } else { "locked" }));
         self.refresh_tray();
         // A screen that was not told keeps what it shows, so the next watch tells it again.
@@ -205,9 +214,12 @@ impl Desktop {
         // A lock found here had no notification, so nothing has locked the vault yet. Only the key
         // is destroyed here: a copy in progress calls this while holding the clipboard lease, so
         // clearing is left to that copy's failure path and to the watchdog.
-        if result.is_err() && self.vault.is_unlocked() {
-            self.vault.lock_for(LockReason::ScreenLock);
-            trace("vault-locked screen-lock");
+        if result.is_err() {
+            if self.vault.is_unlocked() {
+                self.vault.lock_for(LockReason::ScreenLock);
+                trace("vault-locked screen-lock");
+            }
+            self.hello.cancel();
         }
         result.map_err(|error| error.vault_error(423))
     }
@@ -250,6 +262,29 @@ impl Desktop {
         }
         trace("exit-complete");
     }
+
+    fn delete_retired_hello_keys(&self) {
+        for key in self.vault.take_retired_quick_keys() {
+            self.hello.delete(&key);
+        }
+    }
+
+    fn hello_visible(&self) -> cipher_vault_core::error::Result<()> {
+        if self.hidden.load(Ordering::SeqCst) { Err(HelloError::Unavailable.into()) } else { Ok(()) }
+    }
+
+    fn with_hello_prompt<T>(&self, action: impl FnOnce() -> cipher_vault_core::error::Result<T>) -> cipher_vault_core::error::Result<T> {
+        if self.hello_busy.swap(true, Ordering::SeqCst) {
+            return Err(HelloError::Busy.into());
+        }
+        struct Release<'a>(&'a AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+        }
+        let _release = Release(&self.hello_busy);
+        self.hello_visible()?;
+        action()
+    }
 }
 
 /// Reports events to the automated checks. Prints nothing in a normal build.
@@ -286,13 +321,26 @@ async fn vault_activity(vault: State<'_, Shared>, session_id: Option<Value>) -> 
 }
 
 #[tauri::command]
-async fn vault_setup(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
-    run(vault, move |vault| vault.setup(session_id.as_ref(), payload.as_ref())).await
+async fn vault_setup(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| {
+        let result = vault.setup(session_id.as_ref(), payload.as_ref());
+        desktop.delete_retired_hello_keys();
+        result
+    }).await
 }
 
 #[tauri::command]
-async fn vault_unlock(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
-    run(vault, move |vault| vault.unlock(session_id.as_ref(), payload.as_ref())).await
+async fn vault_unlock(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| {
+        let status = vault.unlock(session_id.as_ref(), payload.as_ref())?;
+        desktop.hello.cancel();
+        desktop.report_state();
+        Ok(status)
+    }).await
 }
 
 struct RecoveryPayload(Option<Value>);
@@ -309,6 +357,78 @@ impl RecoveryPayload {
     fn as_ref(&self) -> Option<&Value> {
         self.0.as_ref()
     }
+}
+
+#[tauri::command]
+async fn hello_status(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    run(vault, move |_| Ok(desktop.hello.availability().status())).await
+}
+
+#[tauri::command]
+async fn hello_enable(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, window: WebviewWindow, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| {
+        let result = desktop.with_hello_prompt(|| {
+            if desktop.hello.availability() != HelloAvailability::Available {
+                return Err(HelloError::Unavailable.into());
+            }
+            let enrollment = vault.prepare_quick_unlock(session_id.as_ref(), payload.as_ref())?;
+            drop(payload);
+            let hwnd = window.hwnd().map_err(|_| HelloError::Unavailable)?.0 as isize;
+            let name = enrollment.key_name().to_owned();
+            desktop.hello_visible()?;
+            let signature = desktop.hello.create_and_sign(hwnd, &name, enrollment.challenge())?;
+            let result = desktop.hello_visible().and_then(|_| vault.confirm_quick_unlock(enrollment, signature));
+            if result.is_err() {
+                desktop.hello.delete(&name);
+            }
+            result
+        });
+        desktop.delete_retired_hello_keys();
+        result
+    }).await
+}
+
+#[tauri::command]
+async fn hello_unlock(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, window: WebviewWindow, session_id: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    run(vault, move |vault| desktop.with_hello_prompt(|| {
+        let intent = vault.begin_quick_unlock(session_id.as_ref())?;
+        let hwnd = window.hwnd().map_err(|_| HelloError::Unavailable)?.0 as isize;
+        desktop.hello_visible()?;
+        let signed = desktop.hello.sign(hwnd, intent.key_name(), intent.challenge());
+        desktop.hello_visible()?;
+        let signature = match signed {
+            Err(HelloError::KeyMissing) => {
+                vault.quick_unlock_key_lost(&intent)?;
+                return Err(HelloError::KeyMissing.into());
+            }
+            result => result?,
+        };
+        let result = vault.finish_quick_unlock(intent, signature);
+        desktop.report_state();
+        result
+    })).await
+}
+
+#[tauri::command]
+async fn hello_set_max_age(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| desktop.with_hello_prompt(|| vault.set_quick_unlock_max_age(session_id.as_ref(), payload.as_ref()))).await
+}
+
+#[tauri::command]
+async fn hello_disable(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| {
+        let result = desktop.with_hello_prompt(|| vault.disable_quick_unlock(session_id.as_ref(), payload.as_ref()));
+        desktop.delete_retired_hello_keys();
+        result
+    }).await
 }
 
 #[tauri::command]
@@ -345,9 +465,14 @@ async fn recovery_key_disable(vault: State<'_, Shared>, session_id: Option<Value
 }
 
 #[tauri::command]
-async fn vault_recover(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+async fn vault_recover(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
     let payload = RecoveryPayload(payload);
-    run(vault, move |vault| vault.recover(session_id.as_ref(), payload.as_ref())).await
+    run(vault, move |vault| {
+        let result = vault.recover(session_id.as_ref(), payload.as_ref());
+        desktop.delete_retired_hello_keys();
+        result
+    }).await
 }
 
 #[tauri::command]
@@ -356,6 +481,7 @@ async fn vault_lock(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>,
     run(vault, move |vault| {
         trace("vault-locked manual");
         let status = vault.lock(session_id.as_ref())?;
+        desktop.hello.cancel();
         desktop.drag.cancel();
         desktop.clipboard.clear_owned();
         desktop.report_state();
@@ -386,8 +512,15 @@ async fn clipboard_write(vault: State<'_, Shared>, desktop: State<'_, SharedDesk
 
 /// Migration, rekey, reset to an empty v2 vault, and recovery of a switch that stopped.
 #[tauri::command]
-async fn vault_maintenance(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
-    run(vault, move |vault| vault.run_maintenance(session_id.as_ref(), payload.as_ref())).await
+async fn vault_maintenance(vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let desktop = Arc::clone(&desktop);
+    let payload = RecoveryPayload(payload);
+    run(vault, move |vault| {
+        desktop.hello.cancel();
+        let result = vault.run_maintenance(session_id.as_ref(), payload.as_ref());
+        desktop.delete_retired_hello_keys();
+        result
+    }).await
 }
 
 #[tauri::command]
@@ -695,6 +828,7 @@ async fn password_generate(vault: State<'_, Shared>, session_id: Option<Value>, 
 
 #[tauri::command]
 async fn backup_export(vault: State<'_, Shared>, session_id: Option<Value>, payload: Option<Value>) -> Result<Value, Value> {
+    let payload = RecoveryPayload(payload);
     run(vault, move |vault| vault.export_backup(session_id.as_ref(), payload.as_ref())).await
 }
 
@@ -910,6 +1044,7 @@ fn hide_to_tray(window: &WebviewWindow, desktop: &Desktop, notice: bool) {
     // First of all: no drag starts or goes on from here.
     desktop.hidden.store(true, Ordering::SeqCst);
     desktop.drag.cancel();
+    desktop.hello.cancel();
     let _ = window.eval(CONCEAL);
     let _ = window.hide();
     set_webview_visible(window, false);
@@ -1156,6 +1291,8 @@ fn main() {
     // The vault keeps only a weak link back, so the two do not keep each other alive.
     let checker = Arc::downgrade(&desktop);
     vault.set_availability(Box::new(move || checker.upgrade().map_or(Ok(()), |desktop| desktop.assert_available())));
+    let hello_cleanup = Arc::clone(&desktop);
+    tauri::async_runtime::spawn_blocking(move || hello_cleanup.delete_retired_hello_keys());
 
     let listener = Arc::clone(&desktop);
     match os_events::start(Box::new(move |event| listener.handle_os_event(event))) {
@@ -1182,6 +1319,11 @@ fn main() {
             vault_activity,
             vault_setup,
             vault_unlock,
+            hello_status,
+            hello_unlock,
+            hello_enable,
+            hello_set_max_age,
+            hello_disable,
             vault_lock,
             vault_maintenance,
             recovery_key_prepare,

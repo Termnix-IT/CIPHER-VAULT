@@ -18,7 +18,8 @@
 // The screen changes language at once, also while locked, and dragging a password is refused until it is turned
 // on. Real drags need a person's mouse and are left to a check by hand.
 // The recovery key is turned on, reissued, used from the lock screen and turned off, with the e2e build's folder in
-// place of the save dialog.
+// place of the save dialog. Windows Hello is turned on, used and turned off with a stand-in for its prompt (a real
+// prompt needs a person and is left to a check by hand).
 // Usage: node scripts/verify-tauri-shell.mjs <e2e-exe> <screenshot-directory>
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -140,7 +141,7 @@ function startupRefusals(base) {
 /** Starts the app once more on the test folder, runs `act` and waits for the app to end by itself. */
 async function briefRun(port, args, act) {
   const run = startE2eProcess(exe, port, { CIPHER_VAULT_E2E_DEBUG_PORT: String(port), CIPHER_VAULT_E2E_PROFILE: path.join(base, `profile-${port}`),
-    CIPHER_VAULT_DATA_DIR: data, CIPHER_VAULT_E2E_DOWNLOADS: downloads, CIPHER_VAULT_E2E_TRAY_FILE: trayFile }, args);
+    CIPHER_VAULT_DATA_DIR: data, CIPHER_VAULT_E2E_DOWNLOADS: downloads, CIPHER_VAULT_E2E_TRAY_FILE: trayFile, CIPHER_VAULT_E2E_HELLO: helloAnswer }, args);
   let runPage;
   try {
     runPage = await connect(port);
@@ -162,6 +163,9 @@ async function briefRun(port, args, act) {
 
 // A fresh WebView2 profile and vault folder for each run, so the check never touches a real install.
 const base = mkdtempSync(path.join(tmpdir(), "cipher-vault-e2e-"));
+// What the stand-in for the Windows Hello prompt answers.
+const helloAnswer = path.join(base, "hello-answer");
+writeFileSync(helloAnswer, "notSetUp");
 const profile = path.join(base, "profile");
 const data = path.join(base, "data");
 const downloads = path.join(base, "downloads");
@@ -172,7 +176,7 @@ mkdirSync(downloads);
 // The texts looked for below are Japanese, whatever the language of the Windows that runs the check.
 writeFileSync(path.join(data, "window-prefs.json"), JSON.stringify({ language: "ja" }));
 const result = { startupRefusals: startupRefusals(base) };
-const { child, events, errors } = startE2eProcess(exe, PORT, { CIPHER_VAULT_E2E_DEBUG_PORT: String(PORT), CIPHER_VAULT_E2E_PROFILE: profile, CIPHER_VAULT_DATA_DIR: data, CIPHER_VAULT_E2E_DOWNLOADS: downloads, CIPHER_VAULT_E2E_SUMMON_FILE: summonFile, CIPHER_VAULT_E2E_TRAY_FILE: trayFile });
+const { child, events, errors } = startE2eProcess(exe, PORT, { CIPHER_VAULT_E2E_DEBUG_PORT: String(PORT), CIPHER_VAULT_E2E_PROFILE: profile, CIPHER_VAULT_DATA_DIR: data, CIPHER_VAULT_E2E_DOWNLOADS: downloads, CIPHER_VAULT_E2E_SUMMON_FILE: summonFile, CIPHER_VAULT_E2E_HELLO: helloAnswer, CIPHER_VAULT_E2E_TRAY_FILE: trayFile });
 let page;
 try {
   page = await connect(PORT);
@@ -235,6 +239,12 @@ try {
   await until("the backup dialog", () => page.evaluate(`!!document.querySelector("#backup-export")`));
   await type(page, "#backup-export label:nth-of-type(1) input", BACKUP_PASSPHRASE);
   await type(page, "#backup-export label:nth-of-type(2) input", BACKUP_PASSPHRASE);
+  // The master password is needed too, and a wrong one keeps what was typed for the backup.
+  await type(page, '#backup-export input[name="backup-master"]', "synthetic-wrong-password");
+  await click(page, 'button[form="backup-export"]');
+  await until("the refusal", () => screenHas(page, "マスターパスワードが正しくありません"));
+  assert.deepEqual(readdirSync(downloads), []);
+  await type(page, '#backup-export input[name="backup-master"]', PASSWORD);
   await click(page, 'button[form="backup-export"]');
   await until("the saved backup", () => events.includes("download-finished true"));
   const [backupName] = readdirSync(downloads);
@@ -1293,6 +1303,163 @@ try {
   assert.equal(keyInFiles([...firstKey, ...secondKey, ...droppedKey]), false);
   result.recoveryKey = { enabled: true, recovered: true, reissued: true, disabled: true };
 
+  // ---- Windows Hello, with a stand-in for the prompt: off at first, on only with the master password and the prompt,
+  // it opens a locked vault, and the master password always works instead.
+  const HELLO_DIALOG = ".hello-dialog[open]";
+  const helloFile = path.join(data, "windows-hello.json");
+  const answer = (text) => writeFileSync(helloAnswer, text);
+  const helloState = async () => (await status(page)).windowsHello;
+  const openHelloSettings = async () => {
+    await menu(page, "ツール", "設定…");
+    await until("the Windows Hello setting", () => page.evaluate(`!!document.querySelector(".settings-dialog[open] .settings-hello button")`));
+    await sleep(500);
+  };
+  const helloButton = (label) => page.evaluate(`[...document.querySelectorAll(".settings-hello button")].find((node) => node.textContent === ${JSON.stringify(label)}).click()`);
+  const helloSays = (text) => page.evaluate(`document.querySelector(${JSON.stringify(HELLO_DIALOG)})?.innerText.includes(${JSON.stringify(text)}) ?? false`);
+  const submitHello = async (password) => {
+    await until("the master password's field", () => page.evaluate(`!!document.querySelector('${HELLO_DIALOG} input[name="hello-master"]:not(:disabled)')`));
+    await type(page, `${HELLO_DIALOG} input[name="hello-master"]`, password);
+    await click(page, `${HELLO_DIALOG} .dialog-footer button[type=submit]`);
+  };
+  const closeHello = async () => {
+    await click(page, `${HELLO_DIALOG} .dialog-footer .btn--primary`);
+    await until("the closed dialog", () => page.evaluate(`!document.querySelector(".hello-dialog")`));
+    await click(page, '.settings-dialog button[aria-label="閉じる"]');
+    await until("the settings closed", () => page.evaluate(`!document.querySelector("dialog[open]")`));
+  };
+  const helloUnlockButton = () => page.evaluate(`!!document.querySelector(".lock-hello:not(:disabled)")`);
+  const clickHello = async () => {
+    await until("the Windows Hello button", helloUnlockButton);
+    // The screen polls the session every second, and a stale session id would be refused.
+    await sleep(1500);
+    await click(page, ".lock-hello");
+  };
+  const unlockedScreen = async () => (await status(page)).isUnlocked && !(await lockScreenShown(page));
+
+  // Not set up on this PC: the setting says so, and the desktop refuses too.
+  answer("notSetUp");
+  assert.deepEqual(await helloState(), { state: "off" });
+  await openHelloSettings();
+  await until("the reason", () => screenHas(page, "Windows Helloを使う準備ができていません"));
+  assert.equal(await page.evaluate(`document.querySelector(".settings-hello button").disabled`), true);
+  const enableHello = async (password) => settle(page, `window.passwordManager.enableHello({ masterPassword: ${JSON.stringify(password)}, maxAgeHours: 24 }, ${JSON.stringify((await status(page)).sessionId)})`);
+  assert.deepEqual(await enableHello(NEW_PASSWORD), { error: "helloUnavailable" });
+  await click(page, '.settings-dialog button[aria-label="閉じる"]');
+  await until("the settings closed", () => page.evaluate(`!document.querySelector("dialog[open]")`));
+
+  answer("ok");
+  await openHelloSettings();
+  await page.evaluate(`document.querySelector(".settings-hello").scrollIntoView({ block: "center" })`);
+  await screenshot(page, screenshotDirectory, "tauri-shell-hello-setting");
+  await helloButton("有効にする");
+  await submitHello("synthetic-wrong-password");
+  await until("the refusal", () => helloSays("マスターパスワードが正しくありません"));
+  answer("cancel");
+  await submitHello(NEW_PASSWORD);
+  await until("the canceled prompt", () => helloSays("Windows Helloの確認がキャンセルされました"));
+  assert.deepEqual(await helloState(), { state: "off" }, "the master password alone does not turn it on");
+  assert.equal(vaultFiles().includes(helloFile), false);
+  answer("ok");
+  await submitHello(NEW_PASSWORD);
+  await until("Windows Hello on", () => helloSays("Windows Helloを有効にしました"));
+  await screenshot(page, screenshotDirectory, "tauri-shell-hello-on");
+  assert.deepEqual(await helloState(), { state: "on", ready: true, maxAgeHours: 24 });
+  await closeHello();
+
+  // A lock takes everything off the screen; Windows Hello opens the vault, and a canceled prompt leaves it locked.
+  await lockNow();
+  answer("cancel");
+  await clickHello();
+  await until("the canceled prompt", () => screenHas(page, "Windows Helloの確認がキャンセルされました"));
+  assert.equal((await status(page)).isUnlocked, false);
+  await screenshot(page, screenshotDirectory, "tauri-shell-hello-lock-screen");
+  answer("ok");
+  await clickHello();
+  await until("the vault opened with Windows Hello", unlockedScreen);
+  await until("the list", () => screenHas(page, "画面で追加"));
+
+  // What matters most still needs the master password, after Windows Hello too.
+  const helloSession = JSON.stringify((await status(page)).sessionId);
+  const wrong = JSON.stringify("synthetic-wrong-password");
+  for (const call of [
+    `exportBackup({ masterPassword: ${wrong}, passphrase: ${JSON.stringify(BACKUP_PASSPHRASE)} }, ${helloSession})`,
+    `prepareRecoveryKey({ masterPassword: ${wrong} }, ${helloSession})`,
+    `setHelloMaxAge({ masterPassword: ${wrong}, maxAgeHours: 12 }, ${helloSession})`,
+    `disableHello({ masterPassword: ${wrong} }, ${helloSession})`
+  ]) {
+    assert.deepEqual(await settle(page, `window.passwordManager.${call}`), { error: "wrongMasterPassword" }, call);
+    // A correct password in between keeps the wrong ones from adding up to a wait.
+    assert.equal((await settle(page, `window.passwordManager.setHelloMaxAge({ masterPassword: ${JSON.stringify(NEW_PASSWORD)}, maxAgeHours: 24 }, ${helloSession})`)).value.windowsHello.state, "on");
+  }
+  assert.deepEqual(await settle(page, `window.passwordManager.exportBackup({ passphrase: ${JSON.stringify(BACKUP_PASSPHRASE)} }, ${helloSession})`).then(({ error }) => typeof error), "string", "a backup without the master password is refused");
+
+  // While the prompt is open, a lock or the master password wins. The stand-in does not answer by itself within these
+  // checks; that a late answer is refused is checked in the core's own tests.
+  await lockNow();
+  answer("slow");
+  await clickHello();
+  await until("the prompt", () => screenHas(page, "Windows Helloで確認しています"));
+  await sleep(1000);
+  assert.deepEqual(await settle(page, `window.passwordManager.unlockWithHello(${JSON.stringify((await status(page)).sessionId)})`), { error: "helloBusy" }, "the prompt is open");
+  await page.evaluate(`window.passwordManager.lockVault(${JSON.stringify((await status(page)).sessionId)})`);
+  await sleep(1500);
+  assert.equal((await status(page)).isUnlocked, false, "an answer from before a lock does not open the vault");
+  await clickHello();
+  await until("the prompt", () => screenHas(page, "Windows Helloで確認しています"));
+  await type(page, 'input[aria-label="マスターパスワード"]', NEW_PASSWORD);
+  await click(page, 'button[type="submit"]');
+  await until("the vault opened with the master password", unlockedScreen, 20000);
+  await sleep(1500);
+  assert.equal(await page.evaluate(`!!document.querySelector("[role=alert]")`), false, "the prompt given up leaves no error behind");
+  assert.equal((await status(page)).isUnlocked, true);
+
+  // The Windows key is gone, as after a PIN reset: the master password opens the vault, and the setting says what to do.
+  await lockNow();
+  answer("missing");
+  await clickHello();
+  await until("the missing key", () => screenHas(page, "Windows Helloの鍵が見つかりません"));
+  await until("the way on", () => screenHas(page, "Windows Helloでは開けなくなりました"));
+  assert.deepEqual(await helloState(), { state: "invalid" });
+  answer("ok");
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("unlocked again", unlockedScreen);
+  assert.deepEqual(await helloState(), { state: "invalid" }, "it does not come back by itself");
+  await openHelloSettings();
+  await screenshot(page, screenshotDirectory, "tauri-shell-hello-invalid");
+  await helloButton("有効にする");
+  await submitHello(NEW_PASSWORD);
+  await until("Windows Hello on", () => helloSays("Windows Helloを有効にしました"));
+  await closeHello();
+
+  // The time is changed with the master password, and turning it off removes the file.
+  await openHelloSettings();
+  await helloButton("変更");
+  await choose(page, `${HELLO_DIALOG} select`, "start");
+  await submitHello(NEW_PASSWORD);
+  await until("the changed time", () => helloSays("設定を変更しました"));
+  assert.deepEqual(await helloState(), { state: "on", ready: true, maxAgeHours: null });
+  await closeHello();
+  await menu(page, "ツール", "マスターパスワードを変更…");
+  await until("the warning about Windows Hello", () => screenHas(page, "この操作のあと、Windows Helloは無効になります"));
+  await click(page, '.vault-maintenance-dialog button[aria-label="閉じる"]');
+  assert.equal(vaultFiles().includes(helloFile), true);
+  await openHelloSettings();
+  await helloButton("無効にする");
+  await submitHello(NEW_PASSWORD);
+  await until("Windows Hello off", () => helloSays("Windows Helloを無効にしました"));
+  await closeHello();
+  assert.deepEqual(await helloState(), { state: "off" });
+  assert.equal(vaultFiles().includes(helloFile), false);
+  await lockNow();
+  assert.equal(await page.evaluate(`!!document.querySelector(".lock-hello")`), false);
+  assert.ok((await settle(page, `window.passwordManager.unlockWithHello(${JSON.stringify((await status(page)).sessionId)})`)).error, "refused when off");
+  await submitPassword(page, NEW_PASSWORD, false);
+  await until("unlocked again", unlockedScreen);
+
+  // It is on when the app closes, so the next start can show that the master password is needed first.
+  assert.equal((await enableHello(NEW_PASSWORD)).value.windowsHello.ready, true);
+  result.windowsHello = { enabled: true, unlocked: true, canceled: true, lost: true, disabled: true };
+
   // ---- With the tray turned off, closing the window locks the vault, clears this app's copy and exits.
   await menu(page, "ツール", "設定…");
   // Waits for the opening, so the switch read is not the one left from the last time the dialog was open.
@@ -1322,8 +1489,14 @@ try {
     reports: ["tray-command quit", "quit-requested tray", "vault-locked window-closed", "tray-removed", "exit-complete"] });
   // Windows ending the session (sign-out, shutdown, restart) ends an app kept in the tray, locked and cleared.
   result.endSession = await briefRun(PORT + 2, [], async (runPage, run) => {
+    // Windows Hello stayed on, but a new start needs the master password first.
+    assert.deepEqual((await status(runPage)).windowsHello, { state: "on", ready: false, maxAgeHours: 24 });
+    await until("what to do", () => screenHas(runPage, "今回はマスターパスワードが必要です"));
+    assert.equal(await runPage.evaluate(`!!document.querySelector(".lock-hello")`), false);
+    assert.deepEqual(await settle(runPage, `window.passwordManager.unlockWithHello(${JSON.stringify((await status(runPage)).sessionId)})`), { error: "quickUnlockUnavailable" });
     await submitPassword(runPage, NEW_PASSWORD, false);
     await until("the unlocked screen", async () => (await status(runPage)).isUnlocked);
+    assert.equal((await status(runPage)).windowsHello.ready, true);
     const session = JSON.stringify((await status(runPage)).sessionId);
     // The main run turned the tray off; it goes back on, this time without the notice.
     await runPage.evaluate(`window.passwordManager.setDesktopSettings({ closeToTray: true, trayNotice: false, autostart: false }, ${session})`);

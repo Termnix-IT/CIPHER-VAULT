@@ -27,6 +27,7 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
   const [message, setMessage] = useState("");
   const [audit, setAudit] = useState<SecurityAudit | null>(null);
   const [filter, setFilter] = useState<AuditIssue | null>(null);
+  const [master, setMaster] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [restorePassphrase, setRestorePassphrase] = useState("");
@@ -35,16 +36,22 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   function clearSecrets() {
-    setPassphrase(""); setConfirmation(""); setRestorePassphrase(""); setFile(null);
+    setMaster(""); setPassphrase(""); setConfirmation(""); setRestorePassphrase(""); setFile(null);
     if (fileInput.current) fileInput.current.value = "";
   }
 
   async function run(action: () => Promise<void>) {
     if (busy) return;
     setBusy(true); setError(""); setMessage("");
+    let keep = false;
     try { await action(); }
-    catch (cause) { if (alive.current) setError(errorText(cause, t.backup.failed)); }
-    finally { if (alive.current) { setBusy(false); setPassphrase(""); setConfirmation(""); setRestorePassphrase(""); } }
+    catch (cause) {
+      if (alive.current) setError(errorText(cause, t.backup.failed));
+      // Only the master password was wrong, so the new password need not be typed again.
+      keep = (cause as { code?: unknown } | null)?.code === "wrongMasterPassword";
+    } finally {
+      if (alive.current) { setBusy(false); setMaster(""); setRestorePassphrase(""); if (!keep) { setPassphrase(""); setConfirmation(""); } }
+    }
   }
 
   async function scan() {
@@ -72,7 +79,7 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
   async function saveBackup() {
     if (passphrase !== confirmation) { setError(t.common.mismatch); return; }
     await run(async () => {
-      const result = await exportBackup({ passphrase });
+      const result = await exportBackup({ masterPassword: master, passphrase });
       if (!alive.current) return;
       const url = URL.createObjectURL(new Blob([result.content], { type: "application/octet-stream" }));
       const anchor = document.createElement("a");
@@ -193,6 +200,9 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
                 <label className="vault-tool-field">{t.common.again}
                   <input type="password" autoComplete="new-password" maxLength={1024} required disabled={busy}
                     value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+                <label className="vault-tool-field backup-master">{t.backup.master}
+                  <input type="password" name="backup-master" autoComplete="current-password" maxLength={1048576} required disabled={busy}
+                    value={master} onChange={(event) => setMaster(event.target.value)} /></label>
               </form>
             </> : entryCount > 0 ? <div className="dialog-notice" role="note">
               <InfoIcon />

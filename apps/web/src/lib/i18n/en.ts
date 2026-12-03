@@ -120,7 +120,44 @@ export const en: Messages = {
     create: "Create vault",
     creating: "Creating…",
     hint: "If you forget it, what you saved can't be recovered.",
-    forgot: "Forgot your master password?"
+    forgot: "Forgot your master password?",
+    hello: "Unlock with Windows Hello",
+    helloAsking: "Checking with Windows Hello…",
+    helloLater: "Your master password is needed this time. After that, you can unlock with Windows Hello.",
+    helloInvalid: "Windows Hello can no longer open the vault. Unlock with your master password, and then turn it on again in Settings."
+  },
+  hello: {
+    name: "Windows Hello",
+    stateOn: (hours) => `On (master password ${hours === null ? "when the app starts" : hours === 168 ? "every 7 days" : `every ${hours} hours`})`,
+    stateOff: "Off",
+    stateInvalid: "Can't be used now. Turn it on again.",
+    note: "Unlock a locked vault with your face, fingerprint or PIN. The first unlock after the app starts needs your master password.",
+    unavailable: {
+      notSetUp: "Windows Hello isn't ready on this PC. Set it up in Windows Settings, under Accounts > Sign-in options.",
+      noTpm: "It can't be turned on because TPM 2.0, the part that protects keys, isn't available on this PC."
+    },
+    actions: { enable: "Turn on", change: "Change", disable: "Turn off" },
+    titles: { enable: "Turn on Windows Hello", change: "Change Windows Hello settings", disable: "Turn off Windows Hello" },
+    leads: {
+      enable: "Enter your master password, and then confirm it's you with Windows Hello.",
+      change: "Changes when your master password is needed.",
+      disable: "From now on, only your master password opens the vault."
+    },
+    risk: "While the app is running, anyone who knows your Windows PIN can open the vault too.",
+    riskNote: "If someone else knows your PIN, change it first.",
+    age: "When your master password is needed",
+    ageAfter: (hours, isDefault) => `${hours === 168 ? "7 days" : `${hours} hours`} after you last entered it${isDefault ? " (default)" : ""}`,
+    ageStart: "Only when the app starts",
+    ageNote: "Whichever you choose, the first unlock after the app starts needs your master password.",
+    master: "Current master password",
+    submit: { enable: "Continue", change: "Change", disable: "Turn off" },
+    working: { enable: "Checking…", change: "Changing…", disable: "Turning off…" },
+    done: {
+      enable: "Windows Hello is on. You can use it from the next lock.",
+      change: "The setting was changed.",
+      disable: "Windows Hello is off."
+    },
+    failed: "Couldn't complete this"
   },
   recoveryKey: {
     name: "Recovery key",
@@ -445,6 +482,7 @@ export const en: Messages = {
     checkState: "Check the state, and finish the change if needed.",
     cancelled: "Canceled. Check the vault's state before unlocking it.",
     recoveryKeyStops: "Your current recovery key won't work for the changed vault.",
+    helloStops: "Windows Hello will be off after this. To keep using it, turn it on again in Settings.",
     recoveryKeyStopsNote: "Turn the recovery key on again in Settings after the change.",
     recoveryKeyGone: "The recovery key is now off. If you need one, turn it on in Settings after unlocking.",
     failed: "Couldn't finish",
@@ -497,6 +535,7 @@ export const en: Messages = {
     exportLead: "Saves all items in one .cvault file, encrypted with a password.",
     passphrase: "Backup password",
     passphraseNote: "You need it to restore. Keep it somewhere other than with the file.",
+    master: "Current master password",
     exportCount: (count) => `Export ${items(count)}`,
     saved: "Saving has started. Check that the .cvault file is where you saved it.",
     onlyEmpty: "A backup can be restored only into a vault with no items.",

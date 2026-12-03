@@ -74,6 +74,7 @@ pub struct SessionState {
 
 pub struct Session {
     key: Option<Secret>,
+    pub(crate) quick: Option<crate::quick_unlock::SealedRoot>,
     pub(crate) prepared_recovery: Option<crate::recovery_key::Prepared>,
     id: String,
     lock_reason: Option<LockReason>,
@@ -96,7 +97,7 @@ fn new_id() -> String {
 
 impl Session {
     pub fn new(now: Stamp) -> Self {
-        Self { key: None, prepared_recovery: None, id: new_id(), lock_reason: None, activity: now, observed: now, idle_timeout: Some(DEFAULT_IDLE_TIMEOUT) }
+        Self { key: None, quick: None, prepared_recovery: None, id: new_id(), lock_reason: None, activity: now, observed: now, idle_timeout: Some(DEFAULT_IDLE_TIMEOUT) }
     }
 
     /// Changes the deadline measured from the last activity, so a shorter time can expire at once.
@@ -170,20 +171,19 @@ impl Session {
     /// Locks once the idle time has passed. A clock moving backwards locks at once, because it
     /// could otherwise extend the deadline.
     pub fn expire(&mut self, now: Stamp) {
-        if self.key.is_none() {
-            return;
-        }
-        let Some(wall) = now.wall.duration_since(self.observed.wall).ok().and(now.wall.duration_since(self.activity.wall).ok()) else {
-            self.lock(LockReason::ClockChange);
-            return;
-        };
-        if now.monotonic < self.observed.monotonic {
-            self.lock(LockReason::ClockChange);
+        if now.wall < self.observed.wall || now.monotonic < self.observed.monotonic {
+            self.quick = None;
+            if self.key.is_some() {
+                self.lock(LockReason::ClockChange);
+            }
             return;
         }
         self.observed = now;
+        if self.quick.as_ref().is_some_and(|quick| quick.expired(now)) {
+            self.quick = None;
+        }
         // Wall time covers suspend on platforms where the monotonic clock pauses.
-        if self.idle_timeout.is_some_and(|timeout| now.monotonic.saturating_duration_since(self.activity.monotonic).max(wall) >= timeout) {
+        if self.key.is_some() && self.idle_timeout.is_some_and(|timeout| self.activity.elapsed_at(now).is_none_or(|elapsed| elapsed >= timeout)) {
             self.lock(LockReason::Idle);
         }
     }

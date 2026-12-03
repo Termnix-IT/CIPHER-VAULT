@@ -10,7 +10,7 @@ use crate::crypto::{CryptoError, Secret};
 use crate::error::{self, ErrorKind, Result, VaultError};
 use crate::maintenance::{self, Code, Credentials, Hint, Operation, Outcome, Start, Stop, translate};
 use crate::selection::{self, Selection};
-use crate::session::{LockReason, parse_session_id};
+use crate::session::parse_session_id;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -59,8 +59,7 @@ impl Vault {
         // closeVaultStorage, then the running state the screen shows.
         let format = if selected.is_some() { "v2" } else { "unknown" };
         let running = Storage::Running { format, operation: request.operation.as_str(), source_session_id: expected.clone() };
-        let previous = std::mem::replace(&mut *self.storage.write().unwrap(), Arc::new(running));
-        self.lock_for(LockReason::Manual);
+        let previous = self.replace_storage(running, true);
         release(previous);
         let generation = self.session_at(|session, now| session.id(now));
 
@@ -96,8 +95,7 @@ impl Vault {
             _ => None,
         };
         self.failed.store(false, Ordering::SeqCst);
-        *self.storage.write().unwrap() = Arc::new(reopened.unwrap_or_else(|| recovery_required(root)));
-        self.lock_for(LockReason::Manual);
+        self.replace_storage(reopened.unwrap_or_else(|| recovery_required(root)), true);
         outcome?;
         self.available()?;
         self.status()

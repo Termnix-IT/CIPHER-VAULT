@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type DesktopSettingsState, type GlobalShortcutState, type LanguageSetting, type LanguageState, type RecoveryKeyState } from "@password-manager/shared/types";
-import { fetchVaultStatus, getDesktopSettings, getGlobalShortcut, setAutoLock, setDesktopSettings, setGlobalShortcut, setPasswordDrag } from "../lib/api";
+import { AUTO_LOCK_MINUTES, type AutoLockMinutes, type DesktopSettingsState, type GlobalShortcutState, type LanguageSetting, type LanguageState, type RecoveryKeyState, type WindowsHelloAvailability, type WindowsHelloState } from "@password-manager/shared/types";
+import { fetchVaultStatus, getDesktopSettings, getGlobalShortcut, getHelloAvailability, setAutoLock, setDesktopSettings, setGlobalShortcut, setPasswordDrag } from "../lib/api";
 import { showModalDialog } from "../lib/modal";
 import { globalShortcutOf, type ShortcutProblem } from "../lib/shortcuts";
 import { errorText, LANGUAGE_NAMES, t, type LiveText } from "../lib/i18n";
 import { CloseIcon, WarningIcon } from "./Icons";
 import type { RecoveryKeyPurpose } from "./RecoveryKeyDialog";
+import type { WindowsHelloPurpose } from "./WindowsHelloDialog";
 
 const OFF = "off";
 /** What is saved on its own, so a failure can name what took effect. */
@@ -24,6 +25,9 @@ type SettingsDialogProps = {
   recoveryKey: RecoveryKeyState | undefined;
   /** Opens the dialog that enables, reissues or disables the recovery key. It is not part of what Save saves. */
   onRecoveryKey: (purpose: RecoveryKeyPurpose) => void;
+  hello: WindowsHelloState | undefined;
+  /** The same for unlocking with Windows Hello. */
+  onHello: (purpose: WindowsHelloPurpose) => void;
 };
 
 /**
@@ -31,7 +35,7 @@ type SettingsDialogProps = {
  * the call-up shortcut, which works while other apps are in use (apps/desktop/src/global_hotkey.rs), and
  * the tray and the start at sign-in (apps/desktop/src/tray.rs, autostart.rs).
  */
-export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, language, onLanguageChange, onDesktopSettings, recoveryKey, onRecoveryKey }: SettingsDialogProps) {
+export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, language, onLanguageChange, onDesktopSettings, recoveryKey, onRecoveryKey, hello, onHello }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const current = autoLockMinutes === undefined ? "" : autoLockMinutes === null ? OFF : String(autoLockMinutes);
@@ -42,6 +46,7 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, langua
   const [recording, setRecording] = useState(false);
   const [keyProblem, setKeyProblem] = useState<ShortcutProblem | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [availability, setAvailability] = useState<WindowsHelloAvailability | null>(null);
   const [desktop, setDesktop] = useState<DesktopSettingsState | null>(null);
   const [desktopLoadFailed, setDesktopLoadFailed] = useState(false);
   const [closeToTray, setCloseToTray] = useState(true);
@@ -62,6 +67,10 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, langua
       setChoice(current); setLanguageChoice(currentLanguageSetting); setError(""); setKeyProblem(null); setRecording(false); setHotkey(null); setLoadFailed(false);
       setDesktop(null); setDesktopLoadFailed(false);
       const reading = ++opening.current;
+      // Read on every opening, because the user may have set up Windows Hello meanwhile.
+      setAvailability(null);
+      void getHelloAvailability().catch((): WindowsHelloAvailability => ({ available: false, reason: "notSetUp" }))
+        .then((state) => { if (reading === opening.current) setAvailability(state); });
       void getDesktopSettings().then((state) => {
         if (reading !== opening.current) return;
         setDesktop(state); setCloseToTray(state.closeToTray); setTrayNotice(state.trayNotice); setAutostart(state.autostart.enabled); setDragPassword(state.dragPassword);
@@ -211,6 +220,20 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, langua
           {dragPassword && desktop !== null && <div className="settings-warning" role="alert">
             <WarningIcon />
             <p><strong>{t.settings.dragPasswordWarning}</strong>{t.common.sentenceGap}{t.settings.dragPasswordWarningNote}</p>
+          </div>}
+          {hello && <div className="settings-row settings-hello" role="group" aria-labelledby="settings-hello-label" aria-describedby="settings-hello-note">
+            <span className="settings-row-text">
+              <span className="settings-row-label" id="settings-hello-label">{t.hello.name}</span>
+              <span className="settings-row-note" id="settings-hello-note">
+                <span className="settings-note-line">{hello.state === "on" ? t.hello.stateOn(hello.maxAgeHours) : hello.state === "invalid" ? t.hello.stateInvalid : t.hello.stateOff}</span>
+                <span className="settings-note-line">{availability?.available === false ? t.hello.unavailable[availability.reason] : t.hello.note}</span>
+              </span>
+            </span>
+            <span className="settings-row-actions">
+              {(hello.state === "on" ? ["change", "disable"] as const : hello.state === "invalid" ? ["enable", "disable"] as const : ["enable"] as const).map((purpose) =>
+                <button key={purpose} className={`btn btn--small${purpose === "disable" ? " btn--quiet-danger" : ""}`} type="button"
+                  disabled={saving || (purpose === "enable" && !availability?.available)} onClick={() => onHello(purpose)}>{t.hello.actions[purpose]}</button>)}
+            </span>
           </div>}
           {recoveryKey && <div className="settings-row settings-recovery-key" role="group" aria-labelledby="settings-recovery-label" aria-describedby="settings-recovery-note">
             <span className="settings-row-text">

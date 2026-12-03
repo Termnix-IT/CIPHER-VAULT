@@ -128,3 +128,24 @@ test("turning the recovery key on or off reaches the screen without ending calls
     assert.deepEqual(last.recoveryKey, recoveryKey);
   }
 });
+
+test("a change of Windows Hello reaches the screen without ending calls in progress", async () => {
+  const client = new VaultClientSession(); client.observe({ ...state("same"), windowsHello: { state: "off" } });
+  let last; client.subscribe((value) => { last = value; });
+  for (const windowsHello of [{ state: "on", ready: true, maxAgeHours: 24 }, { state: "on", ready: false, maxAgeHours: 24 }, { state: "on", ready: false, maxAgeHours: null }, { state: "invalid" }]) {
+    const next = { ...state("same"), windowsHello };
+    assert.equal(await client.run(async () => next, async () => next), next);
+    assert.deepEqual(last.windowsHello, windowsHello);
+  }
+});
+
+test("the master password opens the vault while Windows Hello is still asking, and its later answer is dropped", async () => {
+  const client = new VaultClientSession(); client.observe({ ...state("locked"), isUnlocked: false });
+  let last; client.subscribe((value) => { last = value; });
+  let answer;
+  const hello = client.change(() => new Promise((resolve) => { answer = resolve; }));
+  await client.change(async () => state("with-password"));
+  answer(state("with-hello"));
+  await assert.rejects(hello, VaultSessionChangedError);
+  assert.equal(last.sessionId, "with-password");
+});

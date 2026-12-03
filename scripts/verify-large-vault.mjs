@@ -132,7 +132,7 @@ async function measure(page, size) {
   // A backup of everything, restored into the emptied vault, keeps favorites and use dates.
   const before = (await page.evaluate(`window.passwordManager.fetchEntries(${await session()})`)).items;
   const exportStarted = Date.now();
-  const { content } = await page.evaluate(`window.passwordManager.exportBackup({ passphrase: ${JSON.stringify(PASSPHRASE)} }, ${await session()})`);
+  const { content } = await page.evaluate(`window.passwordManager.exportBackup({ masterPassword: ${JSON.stringify(PASSWORD)}, passphrase: ${JSON.stringify(PASSPHRASE)} }, ${await session()})`);
   result.backupExport = Date.now() - exportStarted;
   const current = await session();
   for (const item of before) await page.evaluate(`window.passwordManager.deleteEntry(${JSON.stringify(item.id)}, ${current})`);

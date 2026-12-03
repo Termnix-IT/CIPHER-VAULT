@@ -232,6 +232,10 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .lock-message { font-size: 13px; text-align: left; word-break: auto-phrase; }
 .lock-message--error { color: var(--danger); }
 .lock-message--notice { color: var(--text-dim); }
+.lock-hello { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.lock-hello svg { width: 18px; height: 18px; }
+.lock-hello[aria-busy="true"]:disabled { opacity: .75; }
+.lock-message + .lock-message { margin-top: -8px; }
 .lock-forgot { justify-self: center; padding: 4px 8px; border: 0; border-radius: var(--radius); background: none; color: var(--text-dim); font-size: 13px; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
 .lock-forgot:hover:not(:disabled) { color: var(--text); }
 .lock-recovered { display: flex; gap: 8px; color: var(--text); font-size: 13px; word-break: auto-phrase; }
@@ -592,6 +596,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .vault-tool-field input:not([type="checkbox"], [type="file"]):hover:not(:disabled) { border-color: var(--border-strong); }
 .vault-tool-field input:not([type="checkbox"], [type="file"]):focus { outline: none; border-color: var(--accent); }
 .vault-tool-field input::placeholder { color: var(--text-faint); }
+.backup-master { padding-top: 20px; border-top: 1px solid var(--border); }
 .vault-tool-field:focus-within { color: var(--accent); }
 .vault-tool-field input:disabled { opacity: .6; }
 /* A field's note sits close under it, inside the form's wider spacing. */
@@ -734,7 +739,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .recovery-key-actions .btn svg { width: 14px; height: 14px; }
 .recovery-key-actions .field-note { margin: 0 0 0 4px; color: var(--text); }
 .recovery-key-actions + .dialog-result { margin-top: -8px; }
-.settings-recovery-key .settings-note-line:first-child { color: var(--text); }
+:is(.settings-recovery-key, .settings-hello) .settings-note-line:first-child { color: var(--text); }
 .recovery-key-field textarea[aria-invalid="true"] { border-color: var(--danger); }
 .dialog-form .recovery-key-lock-note { margin-top: -8px; }
 .recovery-key-result:not(:first-child) { margin-top: 20px; }
@@ -806,6 +811,7 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
   width: 240px; height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--raised); color: var(--text); font-size: 13px; transition: border-color 120ms ease;
 }
+.hello-dialog .settings-select { width: 100%; max-width: none; }
 .settings-select:hover:not(:disabled) { border-color: var(--border-strong); }
 .settings-select:focus-visible { outline: none; border-color: var(--accent); }
 .settings-select option { background: var(--raised); color: var(--text); }
@@ -981,7 +987,7 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
   .lock-shell { padding: 24px 12px; }
   .lock-panel { padding: 32px 20px; }
   .cipher-form .field-input::placeholder { font-size: 13px; }
-  .settings-recovery-key { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+  .settings-recovery-key, .settings-hello { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
   .recovery-key-lines li { gap: 10px; font-size: 14px; white-space: nowrap; }
   .recovery-key-dialog .dialog-footer { flex-wrap: wrap; }
 }

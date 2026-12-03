@@ -28,6 +28,11 @@ desktop_errors! {
     DragBusy => "dragBusy",
     DragDisabled => "dragDisabled",
     DragFailed => "dragFailed",
+    HelloBusy => "helloBusy",
+    HelloCancelled => "helloCancelled",
+    HelloFailed => "helloFailed",
+    HelloKeyMissing => "helloKeyMissing",
+    HelloUnavailable => "helloUnavailable",
     InvalidUpdateRequest => "invalidUpdateRequest",
     LanguageInvalid => "languageInvalid",
     #[allow(dead_code)] // desktop-api.js raises it, before anything is sent.

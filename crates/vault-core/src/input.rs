@@ -129,7 +129,7 @@ pub(crate) fn master_password_text(value: Option<&Value>, setup: bool) -> Result
 
 /// parseBackupPayload: the passphrase, and for a restore the file content as the screen read it.
 pub fn parse_backup_payload(value: Option<&Value>, restore: bool) -> Result<(String, Option<String>)> {
-    let input = record(value, if restore { &["passphrase", "content"] } else { &["passphrase"] })?;
+    let input = record(value, if restore { &["passphrase", "content"] } else { &["masterPassword", "passphrase"] })?;
     if !input.get("passphrase").and_then(Value::as_str).is_some_and(|text| (12..=1024).contains(&js_length(text))) {
         return Err(VaultError::bad_request(ErrorKind::BackupPassphraseLengthInvalid));
     }

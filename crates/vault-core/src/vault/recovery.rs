@@ -2,7 +2,7 @@
 //! slot, and keeps the vault locked until the user signs in with the new password.
 
 use super::{BEFORE_V6, Busy, Failure, Storage, Vault, random_bytes};
-use crate::crypto::{self, CryptoError};
+use crate::crypto::{self, CryptoError, Secret};
 use crate::error::{ErrorKind, Result, VaultError, changed};
 use crate::input;
 use crate::recovery_key::{self, Prepared, RecoveryKit, same_key, short_id};
@@ -37,21 +37,30 @@ fn parse_key(value: Option<&Value>) -> Result<Zeroizing<[u8; 32]>> {
 }
 
 impl Vault {
-    fn authenticate_recovery_change(&self, expected: &str, store: &Mutex<V2Store>, password: &str) -> Result<Option<String>> {
+    pub(super) fn authenticate_master(&self, expected: &str, store: &Mutex<V2Store>, password: &str) -> Result<Secret> {
+        self.available()?;
+        self.assert_maintenance_ready()?;
+        self.require_unlocked_vault(Some(expected))?;
         let root = self.key(expected)?;
-        let (slot, current, vault_id, key_id) = {
+        let (slot, vault_id, key_id) = {
             let store = store.lock().unwrap();
             let slot = store.password_slot().map_err(|_| self.fail())?;
-            let current = store.recovery_slot().map_err(|_| self.fail())?.map(|slot| slot.id);
-            (slot, current, store.vault_id().to_string(), store.key_id().to_string())
+            (slot, store.vault_id().to_string(), store.key_id().to_string())
         };
         let key = slot.unwrap(password.as_bytes(), &vault_id, &key_id);
+        self.available()?;
+        self.assert_maintenance_ready()?;
         self.require_unlocked_vault(Some(expected))?;
         match key {
-            Ok(key) if same_key(&key, &root) => Ok(current),
+            Ok(key) if same_key(&key, &root) => Ok(root),
             Ok(_) | Err(CryptoError::Authentication) => Err(VaultError::new(401, ErrorKind::WrongMasterPassword)),
             Err(_) => Err(self.fail()),
         }
+    }
+
+    fn authenticate_recovery_change(&self, expected: &str, store: &Mutex<V2Store>, password: &str) -> Result<Option<String>> {
+        self.authenticate_master(expected, store, password)?;
+        Ok(store.lock().unwrap().recovery_slot().map_err(|_| self.fail())?.map(|slot| slot.id))
     }
 
     fn recovery_slot_cache(&self) -> Result<Arc<Mutex<Option<String>>>> {
@@ -244,6 +253,8 @@ impl Vault {
                         if session.state(now).is_unlocked {
                             return Err(changed().into());
                         }
+                        self.assert_maintenance_ready()?;
+                        self.clear_quick(session)?;
                         transaction.commit().map_err(StoreError::from)?;
                         *cache.lock().unwrap() = Some(slot.id.clone());
                         Ok(())
@@ -617,7 +628,7 @@ mod tests {
     fn a_backup_from_a_recovered_vault_restores_entries_without_a_recovery_slot() {
         let (_directory, vector, vault) = recovered_fixture();
         let open = unlock(&vault, NEW);
-        let export = vault.export_backup(Some(&open), Some(&json!({ "passphrase": BACKUP }))).unwrap();
+        let export = vault.export_backup(Some(&open), Some(&json!({ "masterPassword": NEW, "passphrase": BACKUP }))).unwrap();
         let directory = TemporaryDirectory::new();
         let destination = Vault::open(&directory.0).unwrap();
         let status = destination.setup(Some(&session(&destination)), Some(&json!({ "masterPassword": NEXT }))).unwrap();

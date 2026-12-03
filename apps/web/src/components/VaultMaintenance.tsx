@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
 import { cancelVaultMaintenance, fetchVaultStatus, runVaultMaintenance } from "../lib/api";
-import { CheckIcon, CloseIcon, WarningIcon } from "./Icons";
+import { CheckIcon, CloseIcon, InfoIcon, WarningIcon } from "./Icons";
 import { showModalDialog } from "../lib/modal";
 import { errorText, t } from "../lib/i18n";
 
@@ -94,6 +94,8 @@ export function VaultMaintenance({ status, requested, opened, onClose }: { statu
             : <p className="dialog-lead">{t.maintenance.leads[operation]}</p>}
           {!recover && status.recoveryKey?.enabled && <div className="dialog-notice dialog-notice--warning" role="note"><WarningIcon />
             <p><strong>{t.maintenance.recoveryKeyStops}</strong>{t.common.sentenceGap}{t.maintenance.recoveryKeyStopsNote}</p></div>}
+          {!recover && status.windowsHello?.state === "on" && <div className="dialog-notice" role="note"><InfoIcon />
+            <p>{t.maintenance.helloStops}</p></div>}
           {/* The labels stay siblings, in this order; space, not headings, sets the current password, the new one and the recovery one apart. */}
           <div className="maintenance-fields">
             <label className="vault-tool-field">{recover ? t.maintenance.masterBefore : t.maintenance.masterCurrent}

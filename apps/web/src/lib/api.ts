@@ -3,7 +3,7 @@ import type {
   PasswordGenerationOptions, PasswordGenerationResult, PasswordManagerDesktopApi,
   VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload,
   PreparedRecoveryKeyPayload, RecoveryKeyAuthorizationPayload, RecoveryKeyConfirmPayload,
-  VaultRecoverPayload, VaultSetupPayload, VaultStatus, VaultUnlockPayload, VaultMaintenancePayload
+  VaultRecoverPayload, VaultSetupPayload, VaultStatus, VaultUnlockPayload, VaultMaintenancePayload, WindowsHelloPayload
 } from "@password-manager/shared/types";
 import { AppError } from "./i18n/errors";
 import { VaultClientSession, VaultSessionChangedError } from "./vault-client-session";
@@ -82,6 +82,10 @@ export function setupVault(payload: VaultSetupPayload) {
 }
 export function unlockVault(payload: VaultUnlockPayload) {
   return session.change((id) => desktop().unlockVault(payload, id));
+}
+/** Asks Windows Hello. The master password can open the vault meanwhile, and this is then given up. */
+export function unlockWithHello() {
+  return session.change((id) => desktop().unlockWithHello(id));
 }
 /** Sets a new master password with the recovery key. The vault stays locked. */
 export function recoverVault(payload: VaultRecoverPayload) {
@@ -190,6 +194,19 @@ export function saveRecoveryKey(payload: PreparedRecoveryKeyPayload) {
 }
 export function disableRecoveryKey(payload: RecoveryKeyAuthorizationPayload) {
   return run((id) => desktop().disableRecoveryKey(payload, id));
+}
+/** Reading needs no session: it says only what this PC can do. */
+export function getHelloAvailability() {
+  return desktop().getHelloAvailability();
+}
+export function enableHello(payload: WindowsHelloPayload) {
+  return run((id) => desktop().enableHello(payload, id));
+}
+export function setHelloMaxAge(payload: WindowsHelloPayload) {
+  return run((id) => desktop().setHelloMaxAge(payload, id));
+}
+export function disableHello(payload: RecoveryKeyAuthorizationPayload) {
+  return run((id) => desktop().disableHello(payload, id));
 }
 export function copyText(value: string) {
   return run((id) => desktop().copyText(value, id));

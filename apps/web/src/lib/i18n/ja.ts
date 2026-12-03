@@ -120,7 +120,44 @@ export const ja = {
     create: "保管庫を作成",
     creating: "作成しています…",
     hint: "忘れると、保存した内容は取り出せなくなります。",
-    forgot: "マスターパスワードを忘れた場合"
+    forgot: "マスターパスワードを忘れた場合",
+    hello: "Windows Helloで開く",
+    helloAsking: "Windows Helloで確認しています…",
+    helloLater: "今回はマスターパスワードが必要です。一度開くと、次にロックしたときからWindows Helloで開けます。",
+    helloInvalid: "Windows Helloでは開けなくなりました。マスターパスワードで開いたあと、設定で有効にし直してください。"
+  },
+  hello: {
+    name: "Windows Hello",
+    stateOn: (hours: 12 | 24 | 168 | null) => `有効です（${hours === null ? "アプリを起動したときに" : hours === 168 ? "7日ごとに" : `${hours}時間ごとに`}マスターパスワードを入力）`,
+    stateOff: "無効です",
+    stateInvalid: "今は使えません。有効にし直してください。",
+    note: "ロックした保管庫を、顔認証・指紋認証・PINで開けます。アプリを起動したあとの1回目は、マスターパスワードで開きます。",
+    unavailable: {
+      notSetUp: "このパソコンでは、Windows Helloを使う準備ができていません。Windowsの「設定」を開き、「アカウント」にある「サインイン オプション」で設定してください。",
+      noTpm: "このパソコンではTPM 2.0（鍵を守る部品）を使えないため、有効にできません。"
+    },
+    actions: { enable: "有効にする", change: "変更", disable: "無効にする" },
+    titles: { enable: "Windows Helloを有効にする", change: "Windows Helloの設定を変更する", disable: "Windows Helloを無効にする" },
+    leads: {
+      enable: "マスターパスワードを入力したあと、Windows Helloで本人確認をします。",
+      change: "マスターパスワードの入力を求めるタイミングを変更します。",
+      disable: "無効にすると、マスターパスワードだけで保管庫を開くようになります。"
+    },
+    risk: "アプリを起動している間は、WindowsのPINを知っている人も保管庫を開けます。",
+    riskNote: "ほかの人がPINを知っているときは、先にPINを変更してください。",
+    age: "マスターパスワードの入力を求めるタイミング",
+    ageAfter: (hours: 12 | 24 | 168, isDefault: boolean) => `前回の入力から${hours === 168 ? "7日" : `${hours}時間`}後${isDefault ? "（初期設定）" : ""}`,
+    ageStart: "アプリを起動したときだけ",
+    ageNote: "どれを選んでも、アプリを起動したあとの1回目は、マスターパスワードが必要です。",
+    master: "今のマスターパスワード",
+    submit: { enable: "本人確認に進む", change: "変更する", disable: "無効にする" },
+    working: { enable: "確認しています…", change: "変更しています…", disable: "無効にしています…" },
+    done: {
+      enable: "Windows Helloを有効にしました。次にロックしたときから使えます。",
+      change: "設定を変更しました。",
+      disable: "Windows Helloを無効にしました。"
+    },
+    failed: "操作を完了できませんでした"
   },
   recoveryKey: {
     name: "リカバリーキー",
@@ -444,6 +481,7 @@ export const ja = {
     checkState: "状態を確かめて、必要なら続きを完了させてください。",
     cancelled: "中止しました。保管庫の状態を確かめてから開いてください。",
     recoveryKeyStops: "今のリカバリーキーは、変更後の保管庫では使えません。",
+    helloStops: "この操作のあと、Windows Helloは無効になります。使い続けるときは、設定で有効にし直してください。",
     recoveryKeyStopsNote: "変更が終わったら、設定でリカバリーキーを有効にし直してください。",
     recoveryKeyGone: "リカバリーキーは無効になりました。必要なら、保管庫を開いたあとに設定で有効にしてください。",
     failed: "完了できませんでした",
@@ -496,6 +534,7 @@ export const ja = {
     exportLead: "すべての項目を、パスワードで暗号化した1つの .cvault ファイルに保存します。",
     passphrase: "バックアップ用パスワード",
     passphraseNote: "読み込むときに必要です。ファイルとは別の場所に控えてください。",
+    master: "今のマスターパスワード",
     exportCount: (count: number) => `${count}件を書き出す`,
     saved: "ファイルの保存を始めました。保存先に .cvault ファイルがあるか確かめてください。",
     onlyEmpty: "読み込めるのは、項目が1件もない保管庫だけです。",

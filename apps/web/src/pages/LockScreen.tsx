@@ -1,7 +1,7 @@
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
-import type { RecoveryKeyState } from "@password-manager/shared/types";
-import { CheckIcon, LockIcon } from "../components/Icons";
+import type { RecoveryKeyState, WindowsHelloState } from "@password-manager/shared/types";
+import { CheckIcon, FaceScanIcon, LockIcon } from "../components/Icons";
 import { RecoveryForm } from "../components/RecoveryForm";
 import { t } from "../lib/i18n";
 
@@ -12,6 +12,10 @@ type LockScreenProps = {
   legacyVaultFound?: boolean;
   /** Whether a recovery key can open this vault; without it the way back is not offered. */
   recoveryKey?: RecoveryKeyState;
+  hello?: WindowsHelloState;
+  /** Windows Hello is asking. The master password still opens the vault meanwhile. */
+  isHelloAsking: boolean;
+  onHello: () => Promise<void>;
   isSubmitting: boolean;
   errorMessage: string;
   notice?: string;
@@ -23,6 +27,9 @@ export function LockScreen({
   isConfigured,
   legacyVaultFound = false,
   recoveryKey,
+  hello,
+  isHelloAsking,
+  onHello,
   isSubmitting,
   errorMessage,
   notice = "",
@@ -94,10 +101,14 @@ export function LockScreen({
 
           {message ? <p className="lock-message lock-message--error" role="alert">{message}</p>
             : notice && !recovered ? <p className="lock-message lock-message--notice" role="status">{notice}</p> : null}
+          {isConfigured && hello && (hello.state === "invalid" || (hello.state === "on" && !hello.ready))
+            ? <p className="lock-message lock-message--notice">{hello.state === "on" ? t.lock.helloLater : t.lock.helloInvalid}</p> : null}
 
           <button className="btn btn--primary btn--large btn--block" type="submit" disabled={isSubmitting}>
             {isSubmitting ? (isConfigured ? t.lock.opening : t.lock.creating) : isConfigured ? t.lock.open : t.lock.create}
           </button>
+          {isConfigured && hello?.state === "on" && hello.ready ? <button className="btn btn--large btn--block lock-hello" type="button" disabled={isSubmitting || isHelloAsking} aria-busy={isHelloAsking}
+            onClick={() => { setRecovered(false); void onHello(); }}><FaceScanIcon />{isHelloAsking ? t.lock.helloAsking : t.lock.hello}</button> : null}
           {isConfigured && recoveryKey ? <button className="lock-forgot" type="button" disabled={isSubmitting}
             onClick={() => { setMasterPassword(""); setRecovered(false); setRecovering(true); }}>{t.lock.forgot}</button> : null}
         </form>}

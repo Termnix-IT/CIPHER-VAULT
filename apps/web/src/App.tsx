@@ -3,7 +3,7 @@ import { CLIPBOARD_CLEAR_AFTER_MS } from "@password-manager/shared";
 import type { DesktopSettingsState, EntryIcon, LanguageSetting, LanguageState, VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload, VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
 import {
   copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, fetchVaultStatus, generatePassword, getDesktopSettings, getLanguage, dragEntryPassword, changeLanguage, setEntryIcon, setEntryFavorite,
-  recordEntryUse, openEntryUrl, lockVault, lockViewLocally, observeVaultStatus, quitApp, recordVaultActivity, setEntriesGroup, setupVault, unlockVault,
+  recordEntryUse, openEntryUrl, lockVault, lockViewLocally, observeVaultStatus, quitApp, recordVaultActivity, setEntriesGroup, setupVault, unlockVault, unlockWithHello,
   updateEntry, windowControls
 } from "./lib/api";
 import { LockScreen } from "./pages/LockScreen";
@@ -11,6 +11,7 @@ import { VaultDashboard, type CopyNotice } from "./pages/VaultDashboard";
 import { CompactView } from "./pages/CompactView";
 import { AppMenu } from "./components/AppMenu";
 import { RecoveryKeyDialog, type RecoveryKeyPurpose } from "./components/RecoveryKeyDialog";
+import { WindowsHelloDialog, type WindowsHelloPurpose } from "./components/WindowsHelloDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { VaultSessionChangedError } from "./lib/vault-client-session";
 import { applyDesignMode, readDesignMode, saveDesignMode, type DesignMode } from "./lib/design-mode";
@@ -67,6 +68,8 @@ export function App() {
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helloPurpose, setHelloPurpose] = useState<WindowsHelloPurpose | null>(null);
+  const [isHelloAsking, setIsHelloAsking] = useState(false);
   const [recoveryKeyPurpose, setRecoveryKeyPurpose] = useState<RecoveryKeyPurpose | null>(null);
   // Whether the close button puts the window in the tray; the title bar names what it does.
   const [closeToTray, setCloseToTray] = useState(false);
@@ -92,6 +95,7 @@ export function App() {
   const showError = (text: LiveText) => setErrorSource({ text });
   const viewEpoch = useRef(0);
   const submission = useRef(0);
+  const helloRequest = useRef(0);
 
   useEffect(() => observeVaultStatus((state) => {
     const previous = statusRef.current;
@@ -103,7 +107,9 @@ export function App() {
       setIsFormOpen(false); setIsEditingEntry(false); setHasUnsavedChanges(false);
       setIsLoadingEntries(false); setIsLoadingEntryDetail(false);
       setIsCreatingEntry(false); setIsUpdatingEntry(false); setIsDeletingEntry(false); setIsGeneratingPassword(false);
-      clearError(); setSettingsOpen(false); setRecoveryKeyPurpose(null); lastUseRecord.current.clear(); dismissConfirms();
+      clearError(); setSettingsOpen(false); setRecoveryKeyPurpose(null); setHelloPurpose(null); helloRequest.current++; setIsHelloAsking(false); lastUseRecord.current.clear(); dismissConfirms();
+      // Windows Hello may open the vault while the master password is being checked; that check must not reach the next lock screen.
+      if (state.isUnlocked) { submission.current++; setIsSubmitting(false); }
       const minutes = state.autoLockMinutes ?? previous?.autoLockMinutes;
       const idleMinutes = typeof minutes === "number" ? minutes : null;
       const reason = state.lockReason;
@@ -253,6 +259,18 @@ export function App() {
       if (request === submission.current) showError(failure(error, (m) => m.openFailed));
     } finally {
       if (request === submission.current) setIsSubmitting(false);
+    }
+  }
+
+  async function handleHello() {
+    // A lock, or an unlock with the master password, ends this request: its answer is then for an earlier lock screen.
+    const request = ++helloRequest.current;
+    setIsHelloAsking(true); clearError(); setLockNotice(null);
+    try { await unlockWithHello(); }
+    catch (error) {
+      if (request === helloRequest.current && !(error instanceof VaultSessionChangedError)) showError(failure(error, (m) => m.openFailed));
+    } finally {
+      if (request === helloRequest.current) setIsHelloAsking(false);
     }
   }
 
@@ -765,6 +783,9 @@ export function App() {
           isConfigured={vaultStatus.isConfigured}
           legacyVaultFound={vaultStatus.legacyVaultFound}
           recoveryKey={vaultStatus.recoveryKey}
+          hello={vaultStatus.windowsHello}
+          isHelloAsking={isHelloAsking}
+          onHello={handleHello}
           isSubmitting={isSubmitting}
           errorMessage={errorMessage}
           notice={lockNotice?.text()}
@@ -773,10 +794,13 @@ export function App() {
       )}
       <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onSaved={showNotice}
         onDesktopSettings={showDesktopSettings} language={languageState} onLanguageChange={handleLanguageChange}
-        recoveryKey={vaultStatus.recoveryKey} onRecoveryKey={setRecoveryKeyPurpose} />
+        recoveryKey={vaultStatus.recoveryKey} onRecoveryKey={setRecoveryKeyPurpose}
+        hello={vaultStatus.windowsHello} onHello={setHelloPurpose} />
       {/* After the settings, so it lies over them. It is gone, with the key it shows, as soon as the vault locks. */}
       {vaultStatus.isUnlocked && recoveryKeyPurpose && <RecoveryKeyDialog key={vaultStatus.sessionId} purpose={recoveryKeyPurpose}
         onClose={() => setRecoveryKeyPurpose(null)} />}
+      {vaultStatus.isUnlocked && helloPurpose && vaultStatus.windowsHello && <WindowsHelloDialog key={`hello-${vaultStatus.sessionId}`} purpose={helloPurpose}
+        hello={vaultStatus.windowsHello} onClose={() => setHelloPurpose(null)} />}
       <ConfirmHost />
       <VaultMaintenance status={vaultStatus} requested={maintenanceRequest} opened={maintenanceOpened || maintenanceRequired} onClose={() => setMaintenanceOpened(false)} />
       {unlockVeil && <div className="unlock-veil" aria-hidden="true"
