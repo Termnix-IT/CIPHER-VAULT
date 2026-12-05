@@ -31,9 +31,11 @@ type SettingsDialogProps = {
 };
 
 /**
- * The app's settings: the display language, the auto-lock time, saved beside the vault so it applies before unlocking too,
- * the call-up shortcut, which works while other apps are in use (apps/desktop/src/global_hotkey.rs), and
- * the tray and the start at sign-in (apps/desktop/src/tray.rs, autostart.rs).
+ * The app's settings, in three parts: how the vault is unlocked and recovered (Windows Hello and the recovery key,
+ * which change at once through their own dialogs), how it is protected (the auto-lock time, saved beside the vault
+ * so it applies before unlocking too, and dragging passwords), and how the app behaves (the language, the call-up
+ * shortcut, which works while other apps are in use (apps/desktop/src/global_hotkey.rs), the tray and the start at
+ * sign-in (apps/desktop/src/tray.rs, autostart.rs)). Only the last two are saved by Save.
  */
 export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, language, onLanguageChange, onDesktopSettings, recoveryKey, onRecoveryKey, hello, onHello }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -174,25 +176,46 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, langua
     </header>
     <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <div className="dialog-body settings-body" ref={bodyRef}>
-        <section className="settings-section" aria-labelledby="settings-display">
-          <h3 className="settings-section-title" id="settings-display">{t.settings.display}</h3>
-          <div className="settings-row">
-            <span className="settings-row-text">
-              <label className="settings-row-label" htmlFor="settings-language">{t.settings.language}</label>
-              <span className="settings-row-note" id="settings-language-note">{t.settings.languageNote}</span>
-            </span>
-            <select className="settings-select" id="settings-language" value={languageChoice} disabled={saving || language === null}
-              onChange={(event) => setLanguageChoice(event.target.value as LanguageSetting)} aria-describedby="settings-language-note">
-              {language === null && <option value="" disabled>{t.common.loading}</option>}
-              <option value="auto">{t.settings.languageAuto(LANGUAGE_NAMES[language?.system ?? "ja"])}</option>
-              <option value="ja" lang="ja">{LANGUAGE_NAMES.ja}</option>
-              <option value="en" lang="en">{LANGUAGE_NAMES.en}</option>
-            </select>
+        {/* Windows Hello and the recovery key change at once through their own dialogs, so they sit apart from what Save saves. */}
+        {(hello || recoveryKey) && <section className="settings-section" aria-labelledby="settings-access" aria-describedby="settings-access-tag">
+          <div className="settings-section-head">
+            <h3 className="settings-section-title" id="settings-access">{t.settings.access}</h3>
+            <span className="settings-tag" id="settings-access-tag">{t.settings.noSaveNeeded}</span>
           </div>
-        </section>
+          <div className="settings-cards">
+            {hello && <div className="settings-row settings-card settings-hello" role="group" aria-labelledby="settings-hello-label" aria-describedby="settings-hello-note">
+              <span className="settings-row-text">
+                <span className="settings-row-label" id="settings-hello-label">{t.hello.name}</span>
+                <span className="settings-row-note" id="settings-hello-note">
+                  <span className="settings-note-line">{hello.state === "on" ? t.hello.stateOn(hello.maxAgeHours) : hello.state === "invalid" ? t.hello.stateInvalid : availability?.available === false ? t.hello.stateUnavailable : t.hello.stateOff}</span>
+                  <span className="settings-note-line">{availability?.available === false ? t.hello.unavailable[availability.reason] : t.hello.note}</span>
+                </span>
+              </span>
+              <span className="settings-row-actions">
+                {(hello.state === "on" ? ["change", "disable"] as const : hello.state === "invalid" ? ["enable", "disable"] as const : ["enable"] as const).map((purpose) =>
+                  <button key={purpose} className={`btn btn--small${purpose === "disable" ? " btn--quiet-danger" : ""}`} type="button"
+                    disabled={saving || (purpose === "enable" && !availability?.available)} onClick={() => onHello(purpose)}>{t.hello.actions[purpose]}</button>)}
+              </span>
+            </div>}
+            {recoveryKey && <div className="settings-row settings-card settings-recovery-key" role="group" aria-labelledby="settings-recovery-label" aria-describedby="settings-recovery-note">
+              <span className="settings-row-text">
+                <span className="settings-row-label" id="settings-recovery-label">{t.recoveryKey.name}</span>
+                <span className="settings-row-note" id="settings-recovery-note">
+                  <span className="settings-note-line">{recoveryKey.enabled ? t.recoveryKey.stateOn(recoveryKey.keyId ?? "") : t.recoveryKey.stateOff}</span>
+                  <span className="settings-note-line">{recoveryKey.enabled ? t.recoveryKey.noteOn : t.recoveryKey.noteOff}</span>
+                </span>
+              </span>
+              <span className="settings-row-actions">
+                {(recoveryKey.enabled ? ["reissue", "disable"] as const : ["enable"] as const).map((purpose) =>
+                  <button key={purpose} className={`btn btn--small${purpose === "disable" ? " btn--quiet-danger" : ""}`} type="button" disabled={saving}
+                    onClick={() => onRecoveryKey(purpose)}>{t.recoveryKey.actions[purpose]}</button>)}
+              </span>
+            </div>}
+          </div>
+        </section>}
 
-        <section className="settings-section" aria-labelledby="settings-security">
-          <h3 className="settings-section-title" id="settings-security">{t.settings.security}</h3>
+        <section className="settings-section" aria-labelledby="settings-protection">
+          <h3 className="settings-section-title" id="settings-protection">{t.settings.protection}</h3>
           <div className="settings-row">
             <span className="settings-row-text">
               <label className="settings-row-label" htmlFor="settings-auto-lock">{t.settings.autoLock}</label>
@@ -221,56 +244,38 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, langua
             <WarningIcon />
             <p><strong>{t.settings.dragPasswordWarning}</strong>{t.common.sentenceGap}{t.settings.dragPasswordWarningNote}</p>
           </div>}
-          {hello && <div className="settings-row settings-hello" role="group" aria-labelledby="settings-hello-label" aria-describedby="settings-hello-note">
-            <span className="settings-row-text">
-              <span className="settings-row-label" id="settings-hello-label">{t.hello.name}</span>
-              <span className="settings-row-note" id="settings-hello-note">
-                <span className="settings-note-line">{hello.state === "on" ? t.hello.stateOn(hello.maxAgeHours) : hello.state === "invalid" ? t.hello.stateInvalid : t.hello.stateOff}</span>
-                <span className="settings-note-line">{availability?.available === false ? t.hello.unavailable[availability.reason] : t.hello.note}</span>
-              </span>
-            </span>
-            <span className="settings-row-actions">
-              {(hello.state === "on" ? ["change", "disable"] as const : hello.state === "invalid" ? ["enable", "disable"] as const : ["enable"] as const).map((purpose) =>
-                <button key={purpose} className={`btn btn--small${purpose === "disable" ? " btn--quiet-danger" : ""}`} type="button"
-                  disabled={saving || (purpose === "enable" && !availability?.available)} onClick={() => onHello(purpose)}>{t.hello.actions[purpose]}</button>)}
-            </span>
-          </div>}
-          {recoveryKey && <div className="settings-row settings-recovery-key" role="group" aria-labelledby="settings-recovery-label" aria-describedby="settings-recovery-note">
-            <span className="settings-row-text">
-              <span className="settings-row-label" id="settings-recovery-label">{t.recoveryKey.name}</span>
-              <span className="settings-row-note" id="settings-recovery-note">
-                <span className="settings-note-line">{recoveryKey.enabled ? t.recoveryKey.stateOn(recoveryKey.keyId ?? "") : t.recoveryKey.stateOff}</span>
-                <span className="settings-note-line">{recoveryKey.enabled ? t.recoveryKey.noteOn : t.recoveryKey.noteOff}</span>
-              </span>
-            </span>
-            <span className="settings-row-actions">
-              {(recoveryKey.enabled ? ["reissue", "disable"] as const : ["enable"] as const).map((purpose) =>
-                <button key={purpose} className={`btn btn--small${purpose === "disable" ? " btn--quiet-danger" : ""}`} type="button" disabled={saving}
-                  onClick={() => onRecoveryKey(purpose)}>{t.recoveryKey.actions[purpose]}</button>)}
-            </span>
-          </div>}
         </section>
 
-        <section className="settings-section" aria-labelledby="settings-shortcuts">
-          <h3 className="settings-section-title" id="settings-shortcuts">{t.settings.shortcuts}</h3>
-          {/* The note is longer than a side column takes, so the key sits under it. */}
-          <div className="settings-row settings-row--stacked">
+        <section className="settings-section" aria-labelledby="settings-app">
+          <h3 className="settings-section-title" id="settings-app">{t.settings.app}</h3>
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <label className="settings-row-label" htmlFor="settings-language">{t.settings.language}</label>
+              <span className="settings-row-note" id="settings-language-note">{t.settings.languageNote}</span>
+            </span>
+            <select className="settings-select" id="settings-language" value={languageChoice} disabled={saving || language === null}
+              onChange={(event) => setLanguageChoice(event.target.value as LanguageSetting)} aria-describedby="settings-language-note">
+              {language === null && <option value="" disabled>{t.common.loading}</option>}
+              <option value="auto">{t.settings.languageAuto(LANGUAGE_NAMES[language?.system ?? "ja"])}</option>
+              <option value="ja" lang="ja">{LANGUAGE_NAMES.ja}</option>
+              <option value="en" lang="en">{LANGUAGE_NAMES.en}</option>
+            </select>
+          </div>
+          <div className="settings-row">
             <span className="settings-row-text">
               <span className="settings-row-label" id="settings-hotkey-label">{t.settings.hotkey}</span>
-              {/* What the key does, then what it never does: the second line is the security boundary. */}
-              <span className="settings-row-note" id="settings-hotkey-note">
-                <span className="settings-note-line">{t.settings.hotkeyNote}</span>
-                <span className="settings-note-line">{t.settings.hotkeyNoteLocked}</span>
-              </span>
+              {/* What the key does, then what it never does: the second sentence is the security boundary. */}
+              <span className="settings-row-note" id="settings-hotkey-note">{t.settings.hotkeyNote}{t.common.sentenceGap}{t.settings.hotkeyNoteLocked}</span>
             </span>
             <span className="settings-shortcut">
-              <button className={`shortcut-recorder ${recording ? "shortcut-recorder--recording" : ""}`} type="button"
+              <button className={`shortcut-recorder${recording ? " shortcut-recorder--recording" : hotkey !== null && shortcut === null ? " shortcut-recorder--empty" : ""}`} type="button"
                 aria-labelledby="settings-hotkey-label settings-hotkey-value" aria-describedby="settings-hotkey-note" aria-pressed={recording}
                 disabled={saving || hotkey === null} onClick={() => { setRecording(!recording); setKeyProblem(null); }}
                 onKeyDown={record} onBlur={() => setRecording(false)}>
                 <span id="settings-hotkey-value">{hotkey === null ? (loadFailed ? t.settings.loadFailed : t.common.loading) : recording ? t.settings.recording : shortcut ?? t.settings.none}</span>
               </button>
-              <button className="btn btn--small" type="button" disabled={saving || hotkey === null || shortcut === null} onClick={() => { setShortcut(null); setKeyProblem(null); }}>{t.settings.clear}</button>
+              <button className="icon-btn settings-shortcut-clear" type="button" aria-label={t.settings.clear} data-tooltip={t.settings.clear}
+                disabled={saving || hotkey === null || shortcut === null} onClick={() => { setShortcut(null); setKeyProblem(null); }}><CloseIcon /></button>
             </span>
           </div>
           {keyProblem && <p className="settings-error" role="alert">{errorText({ code: keyProblem }, "")}</p>}
@@ -278,17 +283,14 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, langua
             <WarningIcon />
             <p>{t.settings.hotkeyRefused(errorText({ code: hotkey.error }, t.settings.hotkeyFailed))}</p>
           </div>}
-          <label className="settings-row">
+          {/* Set a little in, under the setting it follows; without a key nothing summons the window, so it waits for one. */}
+          <label className="settings-row settings-row--sub">
             <span className="settings-row-text">
               <span className="settings-row-label" id="settings-compact-label">{t.settings.summonCompact}</span>
             </span>
-            <input className="settings-switch" type="checkbox" role="switch" checked={summonCompact} disabled={saving || hotkey === null}
+            <input className="settings-switch" type="checkbox" role="switch" checked={summonCompact} disabled={saving || hotkey === null || shortcut === null}
               onChange={(event) => setSummonCompact(event.target.checked)} aria-labelledby="settings-compact-label" />
           </label>
-        </section>
-
-        <section className="settings-section" aria-labelledby="settings-window">
-          <h3 className="settings-section-title" id="settings-window">{t.settings.window}</h3>
           <label className="settings-row">
             <span className="settings-row-text">
               <span className="settings-row-label" id="settings-tray-label">{t.settings.tray}</span>
@@ -299,7 +301,7 @@ export function SettingsDialog({ open, autoLockMinutes, onClose, onSaved, langua
             <input className="settings-switch" type="checkbox" role="switch" checked={closeToTray} disabled={busyDesktop}
               onChange={(event) => setCloseToTray(event.target.checked)} aria-labelledby="settings-tray-label" aria-describedby="settings-tray-note" />
           </label>
-          <label className="settings-row">
+          <label className="settings-row settings-row--sub">
             <span className="settings-row-text">
               <span className="settings-row-label" id="settings-notice-label">{t.settings.notice}</span>
               <span className="settings-row-note" id="settings-notice-note">{t.settings.noticeNote}</span>

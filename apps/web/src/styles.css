@@ -813,7 +813,9 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 /* =============================
    SETTINGS
    Sections are set apart by space and one faint line; inside one, each item reads from its name and
-   note on the left to its control on the right. The frame is the standard dialog's (DIALOGS).
+   one-line note on the left to its control, flush right, on the right. What changes at once through its
+   own dialog sits first, in a framed group marked as such; a setting that follows another is set in a
+   little under it. The frame is the standard dialog's (DIALOGS).
    ============================= */
 .settings-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .settings-section { padding-block: 16px 24px; }
@@ -821,11 +823,23 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .settings-section + .settings-section { border-top: 1px solid var(--border-subtle); padding-top: 24px; }
 .settings-section > * + * { margin-top: 20px; }
 .settings-section > .settings-warning, .settings-section > .settings-error { margin-top: 12px; }
+.settings-section > .settings-row--sub { margin-top: 8px; }
+.settings-section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+.settings-section-head .settings-section-title { margin: 0; }
+.settings-tag { padding: 1px 6px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent); font-size: 12px; line-height: 1.6; }
+.settings-cards { border: 1px solid var(--border); border-radius: var(--radius); }
+.settings-card { padding: 12px 14px; }
+.settings-card + .settings-card { border-top: 1px solid var(--border-subtle); }
+/* The framed group is set apart by its frame, so no line follows it. */
+.settings-section:has(> .settings-cards) + .settings-section { border-top: 0; padding-top: 8px; }
+.settings-row--sub { margin-left: 2px; padding-left: 14px; border-left: 2px solid var(--border-subtle); }
 .settings-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 32px; }
 /* A switch lines up with the item's name rather than the middle of a long note. */
 label.settings-row { align-items: start; cursor: pointer; }
+/* A select or the key field lines up with the item's name too, centered on its line. */
+.settings-row:not(.settings-card) { align-items: start; }
+.settings-row:not(.settings-card) > :is(.settings-select, .settings-shortcut) { margin-top: -7px; }
 label.settings-row:has(.settings-switch:disabled) { cursor: default; }
-.settings-row--stacked { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
 .settings-row-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .settings-row-label { color: var(--text); font-size: 13px; font-weight: 500; line-height: 1.5; }
 .settings-row-note { color: var(--text-dim); font-size: 12px; line-height: 1.65; }
@@ -833,27 +847,30 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .settings-row-label, .settings-row-note { word-break: auto-phrase; }
 .settings-note-line { display: block; }
 .settings-note-line + .settings-note-line { margin-top: 4px; }
-.settings-row:has(.settings-switch:disabled) .settings-row-text { opacity: .55; }
+.settings-row:has(.settings-switch:disabled) .settings-row-text { opacity: .7; }
 
 .settings-select {
-  width: 240px; height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius);
+  width: auto; min-width: 140px; max-width: 260px; height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--raised); color: var(--text); font-size: 13px; transition: border-color 120ms ease;
 }
 .hello-dialog .settings-select { width: 100%; max-width: none; }
 .settings-select:hover:not(:disabled) { border-color: var(--border-strong); }
 .settings-select:focus-visible { outline: none; border-color: var(--accent); }
 .settings-select option { background: var(--raised); color: var(--text); }
-.settings-shortcut { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.settings-shortcut .btn { height: 34px; }
+/* A select is as wide as its longest choice. */
+.settings-shortcut { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.settings-shortcut-clear { width: 34px; height: 34px; border: 1px solid var(--border); background: var(--raised); }
+.settings-shortcut-clear:disabled { background: transparent; }
 /* Reads like a field, but it records the next key press instead of taking text. */
 .shortcut-recorder {
-  width: 280px; min-width: 0; height: 34px; padding: 0 10px; display: flex; align-items: center;
+  width: 224px; min-width: 0; height: 34px; padding: 0 10px; display: flex; align-items: center;
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised);
   color: var(--text); font: 13px var(--font-mono); text-align: left; white-space: nowrap; overflow: hidden;
   transition: border-color 120ms ease;
 }
 .shortcut-recorder:hover:not(:disabled) { border-color: var(--border-strong); }
 .shortcut-recorder:focus-visible { outline: none; border-color: var(--accent); }
+.shortcut-recorder--empty { font-family: var(--font-ui); }
 .shortcut-recorder--recording { border-color: var(--accent); color: var(--accent); font-family: var(--font-ui); font-size: 12px; }
 /* A checkbox drawn as a switch: the setting takes effect as a state, on or off, once saved. The track
    follows the design's corner radius, so it stays square in シンプル. */
@@ -872,6 +889,8 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .settings-row:hover .settings-switch:not(:disabled):not(:checked) { border-color: var(--text-faint); }
 .settings-row:hover .settings-switch:checked:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
 .settings-dialog .settings-switch:disabled { opacity: .45; cursor: default; }
+/* A switch that cannot be used now keeps where its knob is, but only a usable one shows the accent. */
+.settings-dialog .settings-switch:disabled:checked { border-color: var(--border-strong); background: var(--border-strong); }
 .settings-dialog .settings-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-error { color: var(--danger); font-size: 12px; line-height: 1.6; }
 .settings-body > .settings-error { margin-top: 4px; }
@@ -980,7 +999,7 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 [data-design="luminous"] .favorites-toggle--on svg { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--warning) 45%, transparent)); }
 [data-design="luminous"] .settings-select:focus-visible,
 [data-design="luminous"] .shortcut-recorder:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft); }
-[data-design="luminous"] .settings-dialog .settings-switch:checked { border-color: transparent; background: var(--accent-gradient); }
+[data-design="luminous"] .settings-dialog .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); }
 [data-design="luminous"] .settings-row:hover .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); filter: brightness(1.08); }
 [data-design="luminous"] .dialog-footer .btn--primary:disabled { background: var(--raised); border-color: var(--border); filter: none; }
 [data-design="luminous"] .compact-view {
@@ -1015,7 +1034,14 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
   .lock-shell { padding: 24px 12px; }
   .lock-panel { padding: 32px 20px; }
   .cipher-form .field-input::placeholder { font-size: 13px; }
-  .settings-recovery-key, .settings-hello { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+  .settings-recovery-key, .settings-hello, .settings-row:has(> .settings-select, > .settings-shortcut) { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+  .settings-row:not(.settings-card) > :is(.settings-select, .settings-shortcut) { margin-top: 0; }
+  .settings-row { column-gap: 16px; }
+  .settings-section > .settings-row--sub { margin-top: 16px; }
+  /* The unsaved note takes its own line above the buttons rather than a narrow column beside them. */
+  .settings-footer { flex-wrap: wrap; row-gap: 8px; }
+  .settings-footer .dialog-footer-meta:not(:empty) { flex-basis: 100%; }
+  .settings-footer .dialog-actions { margin-left: auto; }
   .recovery-key-lines li { gap: 10px; font-size: 14px; white-space: nowrap; }
   .recovery-key-dialog .dialog-footer { flex-wrap: wrap; }
 }
