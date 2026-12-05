@@ -60,7 +60,7 @@ The UI is rendered with Microsoft Edge WebView2, which is included with Windows 
 
 Release binaries are not code-signed, so Windows may show "Windows protected your PC" on first launch. Make sure the file came from [GitHub Releases](https://github.com/Termnix-IT/CIPHER-VAULT/releases), then choose "More info" and "Run anyway".
 
-For updating the app and migrating from the Electron edition, see [手動更新とアイコン](docs/手動更新とアイコン.md) (Japanese). To run from source, see [Development](#development).
+For updating the app and migrating from the Electron edition, see [使い方](docs/使い方.md#アプリの更新) (Japanese). To run from source, see [Development](#development).
 
 ## Development
 
@@ -91,11 +91,10 @@ All documents below are in Japanese.
 | Document | Contents |
 |---|---|
 | [ドキュメント一覧](docs/README.md) | Index of documents and rules for public and private material |
-| [使い方](docs/使い方.md) | User guide: screens, changing the master password, password health check, limitations |
+| [使い方](docs/使い方.md) | User guide: screens, changing the master password, password health check, updating and migrating from the Electron edition, limitations |
 | [バックアップと復元](docs/バックアップと復元.md) | Exporting and restoring encrypted backups, vaults from v1.0.1 and earlier |
 | [設計](docs/設計.md) | Architecture, data, encryption, commands callable from the UI |
-| [開発・配布手順](docs/開発・配布手順.md) | Running in development, building, data location, packaging |
-| [手動更新とアイコン](docs/手動更新とアイコン.md) | Updating, migrating from older editions, generating icons |
+| [開発・配布手順](docs/開発・配布手順.md) | Running in development, building, data location, verification, packaging, generating icons |
 | [リリース手順](docs/リリース手順.md) | Publishing to GitHub Releases |
 | [リリースノート](docs/リリースノート/) | Changes and compatibility notes for each version |
 | [ワークフロー](docs/ワークフロー/) | Mermaid diagrams of the main processes |
