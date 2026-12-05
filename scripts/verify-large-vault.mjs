@@ -110,7 +110,7 @@ async function measure(page, size) {
   })()`);
   const target = `[...document.querySelectorAll(".entry-row")].find((node) => node.textContent.includes("サービス 0007"))`;
   result.openEntry = await timed(page, `${target}.click()`, `document.querySelector(".inspector-title")?.textContent === "合成サービス 0007"`);
-  result.editEntry = await timed(page, `[...document.querySelectorAll(".inspector-actions button")].find((node) => node.textContent === "編集").click()`, `!!document.querySelector(".editor-save-btn")`);
+  result.editEntry = await timed(page, `document.querySelector('.inspector-actions button[aria-label="編集"]').click()`, `!!document.querySelector(".editor-save-btn")`);
   result.saveEntry = await timed(page, `(() => {
     const input = [...document.querySelectorAll(".editor-field")].find((node) => node.querySelector(".form-label")?.firstChild?.textContent === "ログインID").querySelector("input");
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "synthetic-user-0007-edited");

@@ -740,18 +740,18 @@ try {
   await until("the new row", () => page.evaluate(`!!document.querySelector('button[data-entry-id="${doomed.id}"]')`));
   await click(page, `button[data-entry-id="${doomed.id}"]`);
   await until("the entry to delete", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "削除の確認"`));
-  // The detail closes with Escape or its ×, showing nothing of the item, and the list keeps its row in focus.
+  // The detail closes with Escape or its arrow, showing nothing of the item, and the list keeps its row in focus.
   const detailClosed = () => page.evaluate(`!document.querySelector(".inspector-title") && !!document.querySelector(".inspector-empty") && document.activeElement?.dataset.entryId === ${JSON.stringify(doomed.id)}`);
   await page.evaluate(`document.querySelector('button[data-entry-id="${doomed.id}"]').focus()`);
   await press(page, "Escape", "Escape", 27, 0);
   await until("the detail closed by Escape", detailClosed);
   await click(page, `button[data-entry-id="${doomed.id}"]`);
   await until("the entry opened again", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "削除の確認"`));
-  await click(page, '.inspector-actions button[aria-label="詳細を閉じる"]');
+  await click(page, '.inspector-header button[aria-label="詳細を閉じる"]');
   await until("the detail closed by its button", detailClosed);
   await click(page, `button[data-entry-id="${doomed.id}"]`);
   await until("the entry to delete again", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "削除の確認"`));
-  const inspectorButton = (label) => `[...document.querySelectorAll(".inspector-actions button")].find((node) => node.textContent === ${JSON.stringify(label)}).click()`;
+  const inspectorButton = (label) => `document.querySelector(${JSON.stringify(`.inspector-actions button[aria-label="${label}"]`)}).click()`;
   await page.evaluate(inspectorButton("削除"));
   await asked("項目を削除しますか？");
   result.question = await page.evaluate(`({

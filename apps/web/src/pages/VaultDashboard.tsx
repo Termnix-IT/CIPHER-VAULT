@@ -8,7 +8,7 @@ import { EntryIconPicker } from "../components/EntryIconPicker";
 import { FeedbackToast } from "../components/FeedbackToast";
 import { askConfirm, askDiscard } from "../lib/confirm";
 import { SIDEBAR_DEFAULT_WIDTH, clampSidebarWidth, readFavoritesOnly, readListSort, readSidebarWidth, saveFavoritesOnly, saveListSort, saveSidebarWidth } from "../lib/layout-prefs";
-import { ChevronIcon, CloseIcon, EntriesIcon, FolderPlusIcon, PlusIcon, SearchIcon, StarIcon } from "../components/Icons";
+import { BackIcon, ChevronIcon, CloseIcon, EntriesIcon, FolderPlusIcon, PencilIcon, PlusIcon, SearchIcon, StarIcon, TrashIcon } from "../components/Icons";
 import { formatDate, t, type LiveText } from "../lib/i18n";
 import { type SortOrder, entrySubtitle, entryType, entryTypeLabel, matchesSearch, normalizeSearch, sortFor } from "../lib/entry-list";
 
@@ -429,6 +429,10 @@ export function VaultDashboard(props: VaultDashboardProps) {
       onPointerDown={startResize} onKeyDown={resizeByKey} onDoubleClick={() => { setSidebarWidth(SIDEBAR_DEFAULT_WIDTH); saveSidebarWidth(SIDEBAR_DEFAULT_WIDTH); }} />}
     <section className="vault-detail" ref={detailRef} aria-label={isFormOpen ? t.common.newItem : props.isEditingEntry ? t.detail.editing : t.detail.label}>
       {showHeader && <div className="inspector-header">
+        {/* Closing the detail sits at the far left, apart from 削除 at the far right, and is not an × that could be taken for
+            the window's own close just above it. Like the new-item form, editing has none: キャンセル leaves it. */}
+        {selectedEntry && !isFormOpen && !props.isEditingEntry && <button className="icon-btn inspector-back" type="button"
+          aria-label={t.detail.close} data-tooltip={t.detail.closeWithKey} data-tooltip-side="start" disabled={busy} onClick={closeDetail}><BackIcon /></button>}
         {selectedEntry && !isFormOpen && <button className="inspector-icon" type="button" disabled={busy}
           aria-label={t.detail.editIcon} data-tooltip={t.detail.editIcon} aria-haspopup="dialog" aria-expanded={iconPicker?.id === selectedEntry.id}
           onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openIconPicker(selectedEntry.id, event.currentTarget, rect.left, rect.bottom + 6); }}>
@@ -442,13 +446,9 @@ export function VaultDashboard(props: VaultDashboardProps) {
           </p>}
         </div>
         {selectedEntry && !isFormOpen && !props.isEditingEntry && <div className="inspector-actions">
-          {/* 削除 stays first, away from 閉じる, which is pressed in a hurry; 閉じる is named on its face so it is not
-              taken for the window's own close just above it. */}
-          <button className="btn btn--quiet-danger" type="button" disabled={busy} onClick={deleteSelected}>{t.common.delete}</button>
           {favoriteButton(selectedEntry.id, Boolean(selectedSummary?.favorite))}
-          <button className="btn" type="button" disabled={busy} onClick={props.onEditEntry}>{t.common.edit}</button>
-          <span className="inspector-actions-divider" aria-hidden="true" />
-          <button className="btn inspector-close" type="button" aria-label={t.detail.close} data-tooltip={t.detail.closeWithKey} disabled={busy} onClick={closeDetail}>{t.common.close}</button>
+          <button className="icon-btn" type="button" aria-label={t.common.edit} data-tooltip={t.common.edit} disabled={busy} onClick={props.onEditEntry}><PencilIcon /></button>
+          <button className="icon-btn inspector-delete" type="button" aria-label={t.common.delete} data-tooltip={t.common.delete} data-tooltip-side="end" disabled={busy} onClick={deleteSelected}><TrashIcon /></button>
         </div>}
       </div>}
       {props.isLoadingDetail ? <p className="empty-state-text" role="status">{t.common.opening}</p> : isFormOpen || selectedEntry ?

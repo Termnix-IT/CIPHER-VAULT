@@ -116,6 +116,9 @@ html { scrollbar-color: var(--border-strong) transparent; }
 .text-btn--danger { color: var(--text-dim); }
 .text-btn--danger:hover:not(:disabled), .text-btn--danger:focus-visible { color: var(--danger); }
 .text-btn--danger:focus-visible { outline-color: var(--danger); }
+/* The same bin as the detail heading's delete. */
+.entry-delete { display: inline-flex; align-items: center; gap: 6px; }
+.entry-delete svg { width: 15px; height: 15px; flex-shrink: 0; }
 .icon-btn {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
   width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius);
@@ -373,12 +376,14 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   height: 64px; padding: 0 var(--detail-pad-right) 0 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
   border-bottom: 1px solid var(--border); flex-shrink: 0;
 }
-.inspector-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-/* Closing the detail sits past a line, after the item's own actions. */
-.inspector-actions-divider { width: 1px; height: 20px; margin: 0 4px; background: var(--border-strong); }
-/* Quieter than 編集: it only hides the item, and shows its frame when pointed at. */
-.inspector-close:not(:hover):not(:focus-visible) { border-color: transparent; background: transparent; color: var(--text-dim); }
-[data-design="luminous"] :is(.inspector-actions-divider, .app-menu-divider) { background: color-mix(in srgb, var(--text-dim) 55%, transparent); }
+.inspector-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+/* The arrow sits close to the pane's edge and to the item's icon. */
+.inspector-back { margin: 0 -8px; }
+/* Set a little apart from 編集, and grey like the others until pointed at, then red. */
+.inspector-delete { margin-left: 8px; }
+.inspector-delete:hover:not(:disabled), .inspector-delete:focus-visible { background: var(--danger-soft); color: var(--danger); }
+.inspector-delete:focus-visible { outline-color: var(--danger); }
+[data-design="luminous"] .app-menu-divider { background: color-mix(in srgb, var(--text-dim) 55%, transparent); }
 .inspector-heading { flex: 1; min-width: 0; }
 .inspector-icon { flex-shrink: 0; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; transition: box-shadow 120ms ease; }
 .inspector-icon:hover:not(:disabled), .inspector-icon[aria-expanded="true"] { box-shadow: 0 0 0 2px var(--border-strong); }

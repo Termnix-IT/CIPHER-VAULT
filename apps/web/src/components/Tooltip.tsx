@@ -9,7 +9,8 @@ type Shown = { text: string; target: Element };
 /**
  * One tooltip for every element with data-tooltip, such as the icon-only title bar and the
  * collapsed list. It is drawn above the page with fixed positioning, so a scrolling list never
- * clips it. data-tooltip-side="right" places it beside the element instead of below.
+ * clips it. data-tooltip-side="right" places it beside the element instead of below; "start" and "end" keep it below
+ * but line its left or right edge up with the element's, for a button at the edge of a pane.
  * The element keeps its own aria-label; the tooltip only shows the same name to the eye.
  */
 export function Tooltip() {
@@ -70,8 +71,9 @@ export function Tooltip() {
     if (!shown || !tip) return;
     const anchor = shown.target.getBoundingClientRect();
     const { width, height } = tip.getBoundingClientRect();
-    const right = shown.target.getAttribute("data-tooltip-side") === "right";
-    let left = right ? anchor.right + GAP : anchor.left + anchor.width / 2 - width / 2;
+    const side = shown.target.getAttribute("data-tooltip-side");
+    const right = side === "right";
+    let left = right ? anchor.right + GAP : side === "start" ? anchor.left : side === "end" ? anchor.right - width : anchor.left + anchor.width / 2 - width / 2;
     let top = right ? anchor.top + anchor.height / 2 - height / 2 : anchor.bottom + GAP;
     left = Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN));
     if (top + height > window.innerHeight - MARGIN) top = anchor.top - height - GAP;

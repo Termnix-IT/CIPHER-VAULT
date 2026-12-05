@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, FormEvent, ReactNode } from "react";
 import type { FinancialExtraSecret, VaultEntry, VaultEntryType, VaultEntryUpsertPayload } from "@password-manager/shared/types";
-import { CheckIcon, CloseIcon, CopyIcon, ExternalLinkIcon, EyeIcon } from "./Icons";
+import { CheckIcon, CloseIcon, CopyIcon, ExternalLinkIcon, EyeIcon, TrashIcon } from "./Icons";
 import { entryTypeLabel } from "../lib/entry-list";
 import { askConfirm } from "../lib/confirm";
 import { t } from "../lib/i18n";
@@ -442,7 +442,7 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
       </dl>}</>}
     </div>
     {editing && <div className="editor-actions">
-      {entry && onDelete && <button className="text-btn text-btn--danger entry-delete" type="button" disabled={busy || isGenerating} onClick={onDelete}>{t.common.delete}</button>}
+      {entry && onDelete && <button className="text-btn text-btn--danger entry-delete" type="button" disabled={busy || isGenerating} onClick={onDelete}><TrashIcon />{t.common.delete}</button>}
       <span className="editor-actions-spacer" />
       <button className="btn" type="button" disabled={busy || isGenerating} onClick={onCancel}>{t.common.cancel}</button>
       <button className="btn btn--primary editor-save-btn" type="submit" disabled={busy || isGenerating}>{isSaving ? t.common.saving : t.common.save}</button>
