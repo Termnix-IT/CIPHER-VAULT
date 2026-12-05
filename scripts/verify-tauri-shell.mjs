@@ -882,7 +882,7 @@ try {
   writeFileSync(trayFile, "settings");
   await until("the settings from the tray", async () => await backFromTray() && await page.evaluate(`!!document.querySelector(".settings-dialog[open]")`));
   // The settings are switches named by their item's label.
-  const trayChecks = `[...document.querySelectorAll(".settings-dialog [aria-labelledby=settings-window] input[type=checkbox]")].map((node) => [node.getAttribute("role"), document.getElementById(node.getAttribute("aria-labelledby")).textContent.trim(), node.checked, node.disabled])`;
+  const trayChecks = `["settings-tray-label", "settings-notice-label", "settings-autostart-label"].map((label) => document.querySelector(\`.settings-dialog input[aria-labelledby="\${label}"]\`)).map((node) => [node.getAttribute("role"), document.getElementById(node.getAttribute("aria-labelledby")).textContent.trim(), node.checked, node.disabled])`;
   await until("the tray settings read", () => page.evaluate(`!document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
   result.tray.settingsDialog = await page.evaluate(trayChecks);
   assert.deepEqual(result.tray.settingsDialog, [
