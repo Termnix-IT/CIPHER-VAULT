@@ -41,6 +41,8 @@ type VaultDashboardProps = {
   copyNotice: CopyNotice | null;
   onCreateEntry: (payload: VaultEntryUpsertPayload) => Promise<void>;
   onSelectEntry: (id: string) => Promise<void>;
+  /** Clears the selection, so the detail shows nothing of the item. Only while it is shown, not edited. */
+  onCloseEntry: () => void;
   onUpdateEntry: (id: string, payload: VaultEntryUpsertPayload) => Promise<void>;
   onDeleteEntry: (id: string) => Promise<void>;
   onSetEntriesGroup: (ids: string[], group: string | null) => Promise<void>;
@@ -200,6 +202,14 @@ export function VaultDashboard(props: VaultDashboardProps) {
     return () => { cancel(); reducedMotion.removeEventListener("change", preferenceChanged); };
   }, [selectedEntry?.id, isFormOpen, props.isLoadingDetail]);
 
+  /** Shows nothing of the open item, without locking; the list keeps its row in focus. */
+  function closeDetail() {
+    if (!selectedEntry || isFormOpen || props.isEditingEntry || busy || props.isLoadingDetail) return;
+    const id = selectedEntry.id;
+    setSavedNotice(false); props.onCloseEntry();
+    window.setTimeout(() => (listRef.current?.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(id)}"]`) ?? searchRef.current)?.focus(), 0);
+  }
+
   // The questions are the app's dialogs (lib/confirm.ts), so the answers arrive later; locking
   // answers them with "no", and the dialog keeps the rest of the screen still while it is open.
   async function canDiscard() {
@@ -340,7 +350,15 @@ export function VaultDashboard(props: VaultDashboardProps) {
   const searchLabel = search ? t.list.searchActive(searchTerm.trim()) : t.common.search;
 
   return <div className={`cipher-dashboard ${collapsed ? "cipher-dashboard--collapsed" : ""} ${resizing ? "cipher-dashboard--resizing" : ""}`} ref={dashboardRef}
-    style={{ ["--sidebar-width" as string]: `${shownSidebarWidth}px` }} aria-busy={busy || props.isLoading}>
+    style={{ ["--sidebar-width" as string]: `${shownSidebarWidth}px` }} aria-busy={busy || props.isLoading}
+    // Escape closes the shown item. A shown password takes the first Escape (EntryEditor), a dialog or menu
+    // takes its own, and a typed field keeps it.
+    onKeyDown={(event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+      if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable='true']")) return;
+      if (!selectedEntry || isFormOpen || props.isEditingEntry) return;
+      event.preventDefault(); closeDetail();
+    }}>
     <aside className="vault-sidebar" aria-label={t.list.label}>
       {collapsed ? <div className="sidebar-controls sidebar-rail">
         <button className={`icon-btn ${search ? "sidebar-rail-search--active" : ""}`} type="button"
@@ -424,9 +442,13 @@ export function VaultDashboard(props: VaultDashboardProps) {
           </p>}
         </div>
         {selectedEntry && !isFormOpen && !props.isEditingEntry && <div className="inspector-actions">
+          {/* 削除 stays first, away from 閉じる, which is pressed in a hurry; 閉じる is named on its face so it is not
+              taken for the window's own close just above it. */}
+          <button className="btn btn--quiet-danger" type="button" disabled={busy} onClick={deleteSelected}>{t.common.delete}</button>
           {favoriteButton(selectedEntry.id, Boolean(selectedSummary?.favorite))}
           <button className="btn" type="button" disabled={busy} onClick={props.onEditEntry}>{t.common.edit}</button>
-          <button className="btn btn--quiet-danger" type="button" disabled={busy} onClick={deleteSelected}>{t.common.delete}</button>
+          <span className="inspector-actions-divider" aria-hidden="true" />
+          <button className="btn inspector-close" type="button" aria-label={t.detail.close} data-tooltip={t.detail.closeWithKey} disabled={busy} onClick={closeDetail}>{t.common.close}</button>
         </div>}
       </div>}
       {props.isLoadingDetail ? <p className="empty-state-text" role="status">{t.common.opening}</p> : isFormOpen || selectedEntry ?

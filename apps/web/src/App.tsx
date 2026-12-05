@@ -766,6 +766,7 @@ export function App() {
           copyNotice={copyNotice}
           onCreateEntry={handleCreateEntry}
           onSelectEntry={handleSelectEntry}
+          onCloseEntry={() => { setSelectedEntry(null); setIsEditingEntry(false); setHasUnsavedChanges(false); }}
           onUpdateEntry={handleUpdateEntry}
           onDeleteEntry={handleDeleteEntry}
           onSetEntriesGroup={handleSetEntriesGroup}

@@ -186,9 +186,10 @@ export function AppMenu(props: AppMenuProps) {
             <button type="button" className="app-menu-trigger" ref={helpRef} aria-label={t.menu.info} data-tooltip={t.menu.info}
               onClick={() => { setOpened(null); openInfo(); }}><HelpIcon /></button>
             {props.isUnlocked && <>
-              <span className="app-menu-divider" aria-hidden="true" />
-              <button type="button" className="app-menu-trigger" aria-label={t.menu.lock} data-tooltip={t.menu.lockWithKey} disabled={disabled || props.isLoading}
-                onClick={() => { setOpened(null); void Promise.resolve().then(props.onLock).catch(() => undefined); }}><LockIcon /></button>
+              <span className="app-menu-divider app-menu-divider--lock" aria-hidden="true" />
+              {/* Set apart and named on its face, so it is not pressed for the button beside it. The compact bar is too narrow for the name. */}
+              <button type="button" className="app-menu-trigger app-menu-lock" aria-label={t.menu.lock} data-tooltip={t.menu.lockWithKey} disabled={disabled || props.isLoading}
+                onClick={() => { setOpened(null); void Promise.resolve().then(props.onLock).catch(() => undefined); }}><LockIcon />{!props.isCompact && <span aria-hidden="true">{t.menu.lock}</span>}</button>
             </>}
           </div>
           <div className="app-titlebar-spacer" aria-hidden="true" data-tauri-drag-region />

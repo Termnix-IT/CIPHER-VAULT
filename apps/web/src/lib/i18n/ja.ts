@@ -343,6 +343,8 @@ export const ja = {
     editing: "項目の編集",
     label: "項目の詳細",
     editIcon: "アイコンを編集",
+    close: "詳細を閉じる",
+    closeWithKey: "詳細を閉じる（Esc）",
     updated: (date: string) => `更新 ${date}`,
     saved: "保存しました",
     deleteTitle: "項目を削除しますか？",

@@ -342,6 +342,8 @@ export const en: Messages = {
     editing: "Edit item",
     label: "Item details",
     editIcon: "Edit icon",
+    close: "Close details",
+    closeWithKey: "Close details (Esc)",
     // Kept on one line: in a narrow window only the kind before it is on another.
     updated: (date) => `Updated ${date}`.replaceAll(" ", " "),
     saved: "Saved",

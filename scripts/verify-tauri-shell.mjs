@@ -341,12 +341,12 @@ try {
   result.rekeyedThroughScreen = { passwordInPlainText: vaultFiles().some((file) => readFileSync(file).includes(Buffer.from(generated))) };
   assert.equal(result.rekeyedThroughScreen.passwordInPlainText, false);
 
-  // ---- The title bar shows icons only, each named for tooltips and screen readers.
+  // ---- The title bar shows icons only, each named for tooltips and screen readers; only the lock also has its name on it.
   result.titleBar = await page.evaluate(`({
     text: document.querySelector(".app-titlebar").innerText.trim(),
     names: [...document.querySelectorAll(".app-menu-bar button")].map((node) => node.getAttribute("aria-label"))
   })`);
-  assert.deepEqual(result.titleBar, { text: "", names: ["一覧をアイコンだけにする", "項目", "表示", "ツール", "バージョンと更新", "ロック"] });
+  assert.deepEqual(result.titleBar, { text: "ロック", names: ["一覧をアイコンだけにする", "項目", "表示", "ツール", "バージョンと更新", "ロック"] });
 
   // ---- An icon set through the screen is kept encrypted inside its entry, and the list shows it.
   const row = `button[data-entry-id="${carried.id}"]`;
@@ -740,6 +740,17 @@ try {
   await until("the new row", () => page.evaluate(`!!document.querySelector('button[data-entry-id="${doomed.id}"]')`));
   await click(page, `button[data-entry-id="${doomed.id}"]`);
   await until("the entry to delete", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "削除の確認"`));
+  // The detail closes with Escape or its ×, showing nothing of the item, and the list keeps its row in focus.
+  const detailClosed = () => page.evaluate(`!document.querySelector(".inspector-title") && !!document.querySelector(".inspector-empty") && document.activeElement?.dataset.entryId === ${JSON.stringify(doomed.id)}`);
+  await page.evaluate(`document.querySelector('button[data-entry-id="${doomed.id}"]').focus()`);
+  await press(page, "Escape", "Escape", 27, 0);
+  await until("the detail closed by Escape", detailClosed);
+  await click(page, `button[data-entry-id="${doomed.id}"]`);
+  await until("the entry opened again", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "削除の確認"`));
+  await click(page, '.inspector-actions button[aria-label="詳細を閉じる"]');
+  await until("the detail closed by its button", detailClosed);
+  await click(page, `button[data-entry-id="${doomed.id}"]`);
+  await until("the entry to delete again", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "削除の確認"`));
   const inspectorButton = (label) => `[...document.querySelectorAll(".inspector-actions button")].find((node) => node.textContent === ${JSON.stringify(label)}).click()`;
   await page.evaluate(inspectorButton("削除"));
   await asked("項目を削除しますか？");

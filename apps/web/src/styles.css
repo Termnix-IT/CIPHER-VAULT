@@ -180,6 +180,14 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .app-menu-trigger:disabled { opacity: .4; }
 .app-menu-trigger:focus-visible { outline-offset: -2px; }
 .app-menu-divider { width: 1px; height: 16px; margin: auto 6px; background: var(--border-strong); }
+/* Locking is set apart from the menus and drawn as a framed button with its name, so a press meant for
+   the button beside it does not lock the vault. */
+.app-titlebar .app-menu-bar .app-menu-lock {
+  width: auto; height: 24px; margin: auto 0; padding: 0 10px; gap: 6px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: 12px;
+}
+.app-titlebar .app-menu-bar .app-menu-lock svg { width: 16px; height: 16px; }
+.app-menu-divider--lock { margin: auto 16px; }
 .app-menu-popup {
   position: absolute; top: calc(100% + 4px); left: 0; min-width: 220px; padding: 4px; z-index: 30;
   border: 1px solid var(--border-strong); border-radius: 8px; background: var(--raised);
@@ -365,7 +373,12 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   height: 64px; padding: 0 var(--detail-pad-right) 0 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
   border-bottom: 1px solid var(--border); flex-shrink: 0;
 }
-.inspector-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.inspector-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+/* Closing the detail sits past a line, after the item's own actions. */
+.inspector-actions-divider { width: 1px; height: 20px; margin: 0 4px; background: var(--border-strong); }
+/* Quieter than 編集: it only hides the item, and shows its frame when pointed at. */
+.inspector-close:not(:hover):not(:focus-visible) { border-color: transparent; background: transparent; color: var(--text-dim); }
+[data-design="luminous"] :is(.inspector-actions-divider, .app-menu-divider) { background: color-mix(in srgb, var(--text-dim) 55%, transparent); }
 .inspector-heading { flex: 1; min-width: 0; }
 .inspector-icon { flex-shrink: 0; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; transition: box-shadow 120ms ease; }
 .inspector-icon:hover:not(:disabled), .inspector-icon[aria-expanded="true"] { box-shadow: 0 0 0 2px var(--border-strong); }
