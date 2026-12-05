@@ -805,9 +805,9 @@ async fn entry_password_drag(
         trace("password-drag-started");
         let (done, result) = std::sync::mpsc::channel();
         let text = Arc::clone(&dragged);
-        let label = desktop.language.get().texts().password;
+        let label = format!("{}  ••••••", desktop.language.get().texts().password);
         let started = window.run_on_main_thread(move || {
-            let _ = done.send(password_drag::run(windows::Win32::Foundation::HWND(handle as _), &text, label));
+            let _ = done.send(password_drag::run(windows::Win32::Foundation::HWND(handle as _), &text, &label));
         });
         let outcome = started.ok().and_then(|()| result.recv().ok());
         desktop.drag.finish(&dragged);

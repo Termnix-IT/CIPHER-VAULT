@@ -736,6 +736,7 @@ export function App() {
           onDirtyChange={setHasUnsavedChanges}
           onDetailChange={setCompactDetailId}
           onDragPassword={dragPassword ? handleDragPassword : undefined}
+          onDragTooSoon={() => showNotice(() => t.editor.dragTooSoon)}
           searchFocusRequest={searchFocusRequest}
         />
       ) : vaultStatus.isUnlocked ? (
@@ -773,6 +774,7 @@ export function App() {
           onSetEntryFavorite={(id, favorite) => { void handleSetEntryFavorite(id, favorite); }}
           onOpenUrl={(id) => { void handleOpenUrl(id); }}
           onDragPassword={dragPassword ? handleDragPassword : undefined}
+          onDragTooSoon={() => showNotice(() => t.editor.dragTooSoon)}
           searchFocusRequest={searchFocusRequest}
         />
       ) : (

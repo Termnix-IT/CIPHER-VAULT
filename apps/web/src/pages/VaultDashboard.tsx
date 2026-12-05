@@ -51,6 +51,7 @@ type VaultDashboardProps = {
   onOpenUrl: (id: string) => void;
   /** Present while the settings allow dragging a password. */
   onDragPassword?: (id: string) => Promise<void>;
+  onDragTooSoon?: () => void;
   /** Grows each time Ctrl+F asks for the search box. */
   searchFocusRequest: number;
 };
@@ -436,6 +437,7 @@ export function VaultDashboard(props: VaultDashboardProps) {
           onCopy={(value, label) => props.onCopyToClipboard(value, label, !isFormOpen && !props.isEditingEntry ? selectedEntry?.id : undefined)}
           onOpenUrl={!isFormOpen && !props.isEditingEntry && selectedEntry ? () => props.onOpenUrl(selectedEntry.id) : undefined}
           onDragPassword={!isFormOpen && !props.isEditingEntry && selectedEntry && props.onDragPassword ? () => props.onDragPassword!(selectedEntry.id) : undefined}
+          onDragTooSoon={props.onDragTooSoon}
           onSave={async (payload) => {
             if (isFormOpen) { await props.onCreateEntry(payload); props.onFormOpenChange(false); }
             else if (selectedEntry) await props.onUpdateEntry(selectedEntry.id, payload);

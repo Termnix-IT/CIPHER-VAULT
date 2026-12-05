@@ -1051,7 +1051,7 @@ try {
 
   // ---- Dragging a password: refused until the setting is on, for a login only, and never after a lock.
   const DRAG_SWITCH = '.settings-dialog input[aria-labelledby="settings-drag-label"]';
-  const handles = () => page.evaluate(`document.querySelectorAll(".entry-view-field .drag-handle").length`);
+  const handles = () => page.evaluate(`document.querySelectorAll(".entry-view-field .drag-source").length`);
   const dragSession = (await status(page)).sessionId;
   const draggable = await page.evaluate(`window.passwordManager.createEntry({ serviceName: "ドラッグの確認", loginId: "synthetic-drag-id", password: "synthetic-drag-password" }, ${JSON.stringify(dragSession)})`);
   const apiKey = await page.evaluate(`window.passwordManager.createEntry({ type: "apiKey", serviceName: "ドラッグできないキー", apiKey: { key: "synthetic-drag-key" } }, ${JSON.stringify(dragSession)})`);
@@ -1081,6 +1081,56 @@ try {
   result.dragOn = { noButton: await drag(draggable.id), events: events.slice(mark).filter((event) => event.startsWith("password-drag")), apiKey: await drag(apiKey.id), unknown: await drag("00000000-0000-4000-8000-000000000000") };
   assert.deepEqual(result.dragOn, { noButton: { value: false }, events: ["password-drag-started", "password-drag-ended false"], apiKey: { error: "passwordNotDraggable" }, unknown: { error: "entryNotFound" } });
   assert.equal(await page.evaluate(`document.body.innerText.includes("synthetic-drag-password")`), false, "the password stays masked");
+  // A value is dragged only after it was held still: a drag that starts at once, or after the pointer
+  // moved, is called off. Pointer and drag events stand in for the mouse, which a person holds.
+  const LOGIN_ID = ".entry-view-field:not(:has(.secret-value)) .drag-source", PASSWORD_VALUE = ".entry-view-field:has(.secret-value) .drag-source";
+  const holdThenDrag = (selector, { wait, move = false, release = false }) => page.evaluate(`(async () => {
+    const node = document.querySelector(${JSON.stringify(selector)});
+    const box = node.getBoundingClientRect();
+    const at = (dx) => ({ bubbles: true, cancelable: true, button: 0, buttons: 1, pointerType: "mouse", isPrimary: true, clientX: box.left + 4 + dx, clientY: box.top + 4 });
+    node.dispatchEvent(new PointerEvent("pointerdown", at(0)));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const pressing = node.classList.contains("drag-source--pressing");
+    if (${move}) window.dispatchEvent(new PointerEvent("pointermove", at(12)));
+    if (${release}) window.dispatchEvent(new PointerEvent("pointerup", { ...at(0), buttons: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, ${wait}));
+    const lifted = node.classList.contains("drag-source--lifted");
+    const event = new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+    node.dispatchEvent(event);
+    const carried = event.dataTransfer.getData("text/plain");
+    node.dispatchEvent(new DragEvent("dragend", { bubbles: true }));
+    window.dispatchEvent(new PointerEvent("pointerup", at(0)));
+    return { pressing, lifted, refused: event.defaultPrevented, carried };
+  })()`);
+  result.hold = {
+    quick: await holdThenDrag(LOGIN_ID, { wait: 0 }),
+    moved: await holdThenDrag(LOGIN_ID, { wait: 700, move: true }),
+    released: await holdThenDrag(LOGIN_ID, { wait: 700, release: true }),
+    held: await holdThenDrag(LOGIN_ID, { wait: 700 }),
+  };
+  assert.deepEqual(result.hold, {
+    quick: { pressing: true, lifted: false, refused: true, carried: "" },
+    moved: { pressing: true, lifted: false, refused: true, carried: "" },
+    released: { pressing: true, lifted: false, refused: true, carried: "" },
+    held: { pressing: true, lifted: true, refused: false, carried: "synthetic-drag-id" },
+  });
+  assert.equal(await page.evaluate(`document.querySelectorAll(".drag-source--pressing, .drag-source--lifted, .drag-source--dragging").length`), 0, "letting go leaves no press behind");
+  await until("the hint to hold first", () => screenHas(page, "長押ししてからドラッグしてください"));
+  // The password's own drag is always the desktop's, so the page's is called off either way; the desktop is
+  // asked only after a hold. No button is held here, so that drag ends at once.
+  mark = events.length;
+  result.passwordHold = { quick: await holdThenDrag(PASSWORD_VALUE, { wait: 0 }) };
+  await sleep(500);
+  result.passwordHold.quickEvents = events.slice(mark).filter((event) => event.startsWith("password-drag"));
+  mark = events.length;
+  result.passwordHold.held = await holdThenDrag(PASSWORD_VALUE, { wait: 700 });
+  await until("the drag after the hold", () => events.slice(mark).includes("password-drag-ended false"));
+  result.passwordHold.heldEvents = events.slice(mark).filter((event) => event.startsWith("password-drag"));
+  assert.deepEqual(result.passwordHold, {
+    quick: { pressing: true, lifted: false, refused: true, carried: "" }, quickEvents: [],
+    held: { pressing: true, lifted: true, refused: true, carried: "" }, heldEvents: ["password-drag-started", "password-drag-ended false"],
+  });
+  await until("the drag's mark gone", () => page.evaluate(`!document.querySelector(".drag-source--dragging")`));
   // A shown password cannot be dragged as selected text either, wherever the selection begins.
   const textDrag = () => page.evaluate(`(() => { const event = new DragEvent("dragstart", { bubbles: true, cancelable: true }); document.querySelector(".entry-view-field:has(.secret-value) dt").dispatchEvent(event); return event.defaultPrevented ? "refused" : "allowed"; })()`);
   result.textDrag = [await textDrag()];

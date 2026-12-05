@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useId, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { DragEvent as ReactDragEvent, FormEvent, ReactNode } from "react";
 import type { FinancialExtraSecret, VaultEntry, VaultEntryType, VaultEntryUpsertPayload } from "@password-manager/shared/types";
-import { CheckIcon, CloseIcon, CopyIcon, ExternalLinkIcon, EyeIcon, GripIcon } from "./Icons";
+import { CheckIcon, CloseIcon, CopyIcon, ExternalLinkIcon, EyeIcon } from "./Icons";
 import { entryTypeLabel } from "../lib/entry-list";
 import { askConfirm } from "../lib/confirm";
 import { t } from "../lib/i18n";
@@ -17,6 +17,11 @@ type DraftText = Exclude<keyof Draft, "type" | "extraSecrets">;
 type DraftSecret = "password" | "apiKey" | "cardNumber" | "securityCode" | "tradingPassword";
 type SecretField = DraftSecret | `extra-${number}`;
 type Visibility = "hidden" | "armed" | "visible";
+type DragField = "loginId" | "password";
+/** How long a value is held still before it can be dragged, and how far the pointer may wander meanwhile. */
+const DRAG_HOLD_MS = 500;
+const DRAG_SLOP_PX = 4;
+
 type EntryEditorProps = {
   entry: VaultEntry | null;
   isEditing: boolean;
@@ -33,6 +38,8 @@ type EntryEditorProps = {
   onOpenUrl?: () => void;
   /** Drags the saved password into another app. The vault's value is used, never one from this form. */
   onDragPassword?: () => Promise<void>;
+  /** Called when a value was dragged before it was held long enough, to say how it is done. */
+  onDragTooSoon?: () => void;
   /** The compact view: the values used to sign in, without the group, tags and notes. */
   compact?: boolean;
 };
@@ -54,7 +61,7 @@ function toDraft(entry: VaultEntry | null, type: VaultEntryType = "login"): Draf
     expiryMonth: entry?.type === "creditCard" ? entry.card.expiryMonth ?? "" : "", securityCode: entry?.type === "creditCard" ? entry.card.securityCode : "" };
 }
 
-export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, onDirtyChange, onGenerate, onCopy, onSave, onDelete, onCancel, onOpenUrl, onDragPassword, compact = false }: EntryEditorProps) {
+export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, onDirtyChange, onGenerate, onCopy, onSave, onDelete, onCancel, onOpenUrl, onDragPassword, onDragTooSoon, compact = false }: EntryEditorProps) {
   const [initial, setInitial] = useState(() => toDraft(entry));
   const [draft, setDraft] = useState(initial);
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
@@ -62,6 +69,10 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
   const copyRequest = useRef(0), draftEpoch = useRef(0);
   const [visibility, setVisibility] = useState(hiddenSecrets);
   const [draggingPassword, setDraggingPassword] = useState(false);
+  const [draggingLoginId, setDraggingLoginId] = useState(false);
+  // A value is dragged only after it was held still (dragSource): the press shown, and the one in progress.
+  const [press, setPress] = useState<{ field: DragField; phase: "pressing" | "lifted" } | null>(null);
+  const hold = useRef<{ field: DragField; entryId: string | undefined; x: number; y: number; ready: boolean; timer: number } | null>(null);
   const alive = useRef(true);
   const fieldId = useId();
   const editing = isEditing || !entry;
@@ -72,7 +83,7 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     const next = toDraft(entry);
     setInitial(next); setDraft(next); setVisibility(hiddenSecrets());
     setShowExtras(Boolean(next.group || next.tags || next.notes));
-    setCopiedLabel(null); copyRequest.current++; draftEpoch.current++;
+    setCopiedLabel(null); copyRequest.current++; draftEpoch.current++; endHold(); setDraggingLoginId(false);
   }, [entry, editing]);
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; draftEpoch.current++; copyRequest.current++; onDirtyChange(false); }; }, [onDirtyChange]);
@@ -81,7 +92,29 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     const timer = window.setTimeout(() => setCopiedLabel(null), 1600);
     return () => window.clearTimeout(timer);
   }, [copiedLabel]);
-  useEffect(() => { if (busy || isGenerating) setVisibility(hiddenSecrets()); }, [busy, isGenerating]);
+  useEffect(() => { if (busy || isGenerating) { setVisibility(hiddenSecrets()); endHold(); } }, [busy, isGenerating]);
+  // Letting go of the main button, or leaving the window, ends a hold that did not become a drag, and so does
+  // moving away before it is ready, also off the value. A hold that is ready is left for the drag it allows.
+  // Set up as the press is drawn, so that a movement right after it is not missed.
+  const holding = press !== null;
+  useLayoutEffect(() => {
+    if (!holding) return;
+    const end = () => endHold();
+    const cancel = () => { if (!hold.current?.ready) endHold(); };
+    const move = (event: PointerEvent) => {
+      const current = hold.current;
+      if (!current) return;
+      if (!(event.buttons & 1)) endHold();
+      else if (!current.ready && Math.hypot(event.clientX - current.x, event.clientY - current.y) > DRAG_SLOP_PX) endHold();
+    };
+    window.addEventListener("pointerup", end, true); window.addEventListener("blur", end);
+    window.addEventListener("pointercancel", cancel, true); window.addEventListener("pointermove", move, true);
+    return () => {
+      window.removeEventListener("pointerup", end, true); window.removeEventListener("blur", end);
+      window.removeEventListener("pointercancel", cancel, true); window.removeEventListener("pointermove", move, true);
+    };
+  }, [holding]);
+  useEffect(() => () => { if (hold.current) window.clearTimeout(hold.current.timer); }, []);
   const armedField = (Object.keys(visibility) as SecretField[]).find((key) => visibility[key] === "armed");
   useEffect(() => {
     if (!armedField) return;
@@ -95,7 +128,7 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
   useEffect(() => {
     if (!secretShown) return;
     const refuse = (event: DragEvent) => {
-      if (!(event.target instanceof Element && event.target.closest(".drag-handle"))) event.preventDefault();
+      if (!(event.target instanceof Element && event.target.closest(".drag-source"))) event.preventDefault();
     };
     window.addEventListener("dragstart", refuse, true);
     return () => window.removeEventListener("dragstart", refuse, true);
@@ -239,43 +272,76 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
       </span>
     </div>;
   }
+  function endHold() {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null; setPress(null);
+  }
+  function startHold(field: DragField, x: number, y: number) {
+    endHold();
+    const timer = window.setTimeout(() => {
+      if (hold.current?.field !== field) return;
+      hold.current.ready = true;
+      window.getSelection()?.removeAllRanges();
+      setPress({ field, phase: "lifted" });
+    }, DRAG_HOLD_MS);
+    hold.current = { field, entryId: entry?.id, x, y, ready: false, timer };
+    setPress({ field, phase: "pressing" });
+  }
   /**
-   * Drags the value into another app's field, such as a browser's sign-in form. Only the login ID
-   * of a login offers this: a dragged value is handed to every window the pointer crosses and can
-   * land in a search box or chat, so account numbers stay with the expiring copy. A login's password
-   * is dragged only when the settings allow it, and then by the desktop app (passwordHandle).
+   * The value itself is dragged into another app's field, such as a browser's sign-in form. It has to be
+   * held still for a moment first, so a click or a quick sweep over it never starts a drag: it shrinks
+   * while held, lifts once it is ready, and only then follows the pointer. Only the login ID of a login
+   * offers this: a dragged value is handed to every window the pointer crosses and can land in a search
+   * box or chat, so account numbers stay with the expiring copy. A login's password is dragged only when
+   * the settings allow it, and then by the desktop app (startPasswordDrag).
    */
-  function dragHandle(value: string, label: string) {
-    return <span className="drag-handle" draggable={!busy} role="img" aria-label={t.editor.drag(label)} data-tooltip={t.editor.dragTip(label)}
+  function dragSource(field: DragField, label: string, content: ReactNode, start: (event: ReactDragEvent<HTMLSpanElement>) => void) {
+    const dragging = field === "password" ? draggingPassword : draggingLoginId;
+    const phase = press?.field === field ? press.phase : null;
+    return <span className={`drag-source${phase ? ` drag-source--${phase}` : ""}${dragging ? " drag-source--dragging" : ""}`}
+      draggable={!busy && !draggingPassword} aria-description={t.editor.drag(label)} data-tooltip={dragging || phase ? undefined : t.editor.dragTip} data-tooltip-side="right"
+      onPointerDown={(event) => { if (event.button === 0 && !busy && !isGenerating && !draggingPassword) startHold(field, event.clientX, event.clientY); }}
       onDragStart={(event) => {
-        event.dataTransfer.effectAllowed = "copy";
-        event.dataTransfer.setData("text/plain", value);
-        // The drag image names the field rather than showing the value.
-        const image = document.createElement("span");
-        image.className = "drag-image";
-        image.textContent = label;
-        document.body.append(image);
-        event.dataTransfer.setDragImage(image, 12, 12);
-        window.setTimeout(() => image.remove(), 0);
-      }}><GripIcon /></span>;
+        // Only a hold of this value of this entry counts; one left from before a change of entry does not.
+        const ready = hold.current?.field === field && hold.current.entryId === entry?.id && hold.current.ready && !busy && !isGenerating;
+        endHold();
+        if (ready) start(event);
+        else { event.preventDefault(); onDragTooSoon?.(); }
+      }}
+      onDragEnd={() => { if (field === "loginId") setDraggingLoginId(false); }}>{content}</span>;
+  }
+  function startLoginIdDrag(event: ReactDragEvent<HTMLSpanElement>, value: string, label: string) {
+    event.dataTransfer.effectAllowed = "copy";
+    event.dataTransfer.clearData();
+    event.dataTransfer.setData("text/plain", value);
+    // The drag image names the field rather than showing the value.
+    const image = document.createElement("span");
+    image.className = "drag-image";
+    image.textContent = label;
+    document.body.append(image);
+    event.dataTransfer.setDragImage(image, 12, 12);
+    window.setTimeout(() => image.remove(), 0);
+    setDraggingLoginId(true);
   }
   /**
    * Starts the desktop's own drag in place of the page's: the password never enters the page's drag
-   * data, stays masked, and a lock can call the drag off. The row shows that it is being dragged.
+   * data, stays masked, and a lock can call the drag off.
    */
-  function passwordHandle(label: string) {
-    return <span className="drag-handle" draggable={!busy && !draggingPassword} role="img" aria-label={t.editor.drag(label)} data-tooltip={draggingPassword ? undefined : t.editor.dragTip(label)}
-      onDragStart={(event) => {
-        event.preventDefault();
-        if (!onDragPassword) return;
-        setVisibility(hiddenSecrets()); setDraggingPassword(true);
-        void onDragPassword().finally(() => { if (alive.current) setDraggingPassword(false); });
-      }}><GripIcon /></span>;
+  function startPasswordDrag(event: ReactDragEvent<HTMLSpanElement>) {
+    event.preventDefault();
+    if (!onDragPassword) return;
+    setVisibility(hiddenSecrets()); setDraggingPassword(true);
+    void onDragPassword().finally(() => { if (alive.current) setDraggingPassword(false); });
+  }
+  function dragStatus(dragging: boolean) {
+    return <span className="drag-status" role="status">{dragging ? t.editor.dragging : ""}</span>;
   }
   function viewField(label: string, value: string, copyable = false, plain = false, draggable = false) {
     if (!value) return null;
-    return <div className="entry-view-field"><dt>{label}</dt><dd className={plain ? "entry-view-plain" : undefined}>{value}</dd>
-      <span className="field-actions">{copyable && copyButton(value, label)}{draggable && dragHandle(value, label)}</span></div>;
+    return <div className="entry-view-field"><dt>{label}</dt>
+      <dd className={[plain && "entry-view-plain", draggable && "drag-value"].filter(Boolean).join(" ") || undefined}>
+        {draggable ? <>{dragSource("loginId", label, value, (event) => startLoginIdDrag(event, value, label))}{dragStatus(draggingLoginId)}</> : value}</dd>
+      <span className="field-actions">{copyable && copyButton(value, label)}</span></div>;
   }
   /** The URL with its own open button beside the copy button, so opening never copies and copying never opens. */
   function urlField(value: string) {
@@ -291,9 +357,10 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     if (!value) return null;
     const dragging = draggable && draggingPassword;
     const shown = visibility[key] === "visible" && !dragging;
-    return <div className={`entry-view-field ${dragging ? "entry-view-field--dragging" : ""}`}><dt>{label}</dt>
-      <dd className="secret-value"><span className={shown ? "" : "summary-value--password"}>{shown ? value : masked}</span>{draggable && <span className="drag-status" role="status">{dragging ? t.editor.dragging : ""}</span>}</dd>
-      <span className="field-actions">{secretToggle(key, label, dragging)}{copyButton(value, label)}{draggable && passwordHandle(label)}</span></div>;
+    const text = <span className={shown ? "" : "summary-value--password"}>{shown ? value : masked}</span>;
+    return <div className="entry-view-field"><dt>{label}</dt>
+      <dd className="secret-value">{draggable ? <>{dragSource("password", label, text, startPasswordDrag)}{dragStatus(dragging)}</> : text}</dd>
+      <span className="field-actions">{secretToggle(key, label, dragging)}{copyButton(value, label)}</span></div>;
   }
 
   return <form className={`entry-editor entry-editor--${draft.type} ${editing ? "entry-editor--editing" : ""} ${compact ? "entry-editor--compact" : ""}`} onSubmit={submit}

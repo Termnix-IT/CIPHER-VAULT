@@ -364,7 +364,7 @@ impl Drop for Data {
     }
 }
 
-/// The label drawn beside the pointer: the field's name, never the value.
+/// The label drawn beside the pointer: the field's name and a mask, never the value.
 fn label_bitmap(label: &str, dpi: u32) -> Option<(HBITMAP, SIZE)> {
     let scale = |value: i32| value * dpi as i32 / 96;
     unsafe {

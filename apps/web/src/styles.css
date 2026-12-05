@@ -440,23 +440,51 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .password-visibility-hint { position: absolute; top: calc(100% + 2px); right: 0; color: var(--accent); font-size: 12px; white-space: nowrap; pointer-events: none; }
 .secret-value .password-visibility-wrap { position: relative; }
 .copy-btn--copied { color: var(--success); }
-.field-actions:has(.drag-handle) { gap: 2px; }
-/* A password that can be dragged has a third control, and a longer value must not run under it. */
-.entry-editor:has(.drag-handle) .entry-view-field:is(:not(:has(.drag-handle)), :has(.secret-value)) { --field-actions: 88px; }
-/* The copy buttons stay in one column: a row without a handle leaves its room free. */
-.entry-editor:has(.drag-handle) .field-actions { gap: 2px; }
-.entry-editor:has(.drag-handle) .entry-view-field:not(:has(.drag-handle)) .field-actions { padding-right: 22px; }
-/* While Windows drags the password, its row is marked and says so. The value stays masked. */
-.entry-view-field--dragging { margin: 0 -8px; padding: 0 8px; background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
-.entry-view-field--dragging .drag-handle { color: var(--accent); cursor: grabbing; }
-.drag-status { color: var(--accent); font: 12px var(--font-ui); letter-spacing: 0; white-space: nowrap; }
+/*
+ * A value that can be dragged. Held still, it shrinks a little until it is ready (EntryEditor's
+ * DRAG_HOLD_MS), then lifts as a card that the pointer can carry off. While Windows carries it, the
+ * place it came from keeps a dashed outline and says so; a password stays masked throughout.
+ */
+.drag-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.drag-source {
+  position: relative; display: inline-block; max-width: 100%; margin: -4px -8px; padding: 3px 7px; border: 1px solid transparent; border-radius: var(--radius);
+  cursor: grab; user-select: none; transition: transform 140ms ease-out, background-color 120ms, border-color 120ms, opacity 120ms;
+}
+.drag-source:hover { background: var(--hover); }
+/* Held: it shrinks, and a bar along its foot fills up as the time to wait runs out. */
+.drag-source--pressing {
+  background: var(--hover); border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); transform: scale(.94);
+  transition-duration: 500ms, 120ms, 500ms, 120ms; transition-timing-function: cubic-bezier(.3, 0, .2, 1);
+}
+.drag-source--pressing::after {
+  content: ""; position: absolute; left: 3px; right: 3px; bottom: 0; height: 2px; border-radius: 1px; background: var(--accent);
+  transform-origin: left; animation: drag-hold 500ms linear both;
+}
+@keyframes drag-hold { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.drag-source--lifted {
+  background: color-mix(in srgb, var(--text) 7%, var(--raised)); border-color: var(--accent); box-shadow: 0 10px 24px rgba(0, 0, 0, .45), 0 2px 6px rgba(0, 0, 0, .3); cursor: grabbing;
+  transform: scale(1.04) translateY(-1px); animation: drag-lift 220ms cubic-bezier(.2, .8, .3, 1.3) both;
+}
+@keyframes drag-lift { from { transform: scale(.94); } 60% { transform: scale(1.08) translateY(-1px); } to { transform: scale(1.04) translateY(-1px); } }
+/* Carried off, it keeps one line: the value is cut short rather than the note beside it, so the rows below never
+   move. The compact view is too narrow for both, so there the note goes under the value. */
+.drag-value:has(.drag-source--dragging), .secret-value:has(.drag-source--dragging) { flex-wrap: nowrap; }
+.entry-editor--compact :is(.drag-value, .secret-value):has(.drag-source--dragging) { flex-wrap: wrap; }
+.entry-editor--compact .drag-source + .drag-status { margin-left: 0; }
+.drag-source--dragging, .drag-source--dragging:hover {
+  flex: 0 1 auto; min-width: 4em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: grabbing;
+  background: transparent; border: 1px dashed var(--accent); opacity: .55; box-shadow: none; transform: none;
+}
+/* The shrinking, the bar and the lifting are movement; without it, the outline alone shows each step. */
+@media (prefers-reduced-motion: reduce) {
+  .drag-source--pressing, .drag-source--lifted { transform: none; }
+  .drag-source--pressing::after { display: none; }
+}
+.drag-status { flex: none; color: var(--accent); font: 500 12px var(--font-ui); letter-spacing: 0; white-space: nowrap; }
+.drag-source + .drag-status { margin-left: 8px; }
 .drag-status:empty { display: none; }
-.drag-handle { width: 20px; height: 32px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; border-radius: var(--radius); color: var(--text-faint); cursor: grab; }
-.drag-handle:hover { color: var(--text-dim); background: var(--hover); }
-.drag-handle:active { cursor: grabbing; }
-.drag-handle svg { width: 16px; height: 16px; }
 /* Only the field's name is shown while dragging. It is placed off screen for the browser to copy. */
-.drag-image { position: fixed; top: -100px; left: 0; padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--raised); color: var(--text); font-size: 12px; }
+.drag-image { position: fixed; top: -100px; left: 0; padding: 4px 10px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--raised); color: var(--text); font-size: 12px; }
 .editor-actions {
   height: 56px; padding: 0 var(--detail-pad-right) 0 24px; display: flex; align-items: center; gap: 12px; flex-shrink: 0;
   border-top: 1px solid var(--border);

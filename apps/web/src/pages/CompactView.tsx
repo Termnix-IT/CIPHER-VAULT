@@ -29,6 +29,7 @@ type CompactViewProps = {
   onSetEntryFavorite: (id: string, favorite: boolean) => void;
   /** Present while the settings allow dragging a password. */
   onDragPassword?: (id: string) => Promise<void>;
+  onDragTooSoon?: () => void;
   onDirtyChange: (dirty: boolean) => void;
   /** The entry shown in full, or null for the list. The shortcuts act only on this one. */
   onDetailChange: (id: string | null) => void;
@@ -151,7 +152,7 @@ export function CompactView(props: CompactViewProps) {
           onDirtyChange={props.onDirtyChange} onGenerate={noGeneration} onSave={noSave} onCancel={noCancel}
           onCopy={(value, label) => props.onCopyToClipboard(value, label, selectedEntry.id)}
           onOpenUrl={() => props.onOpenUrl(selectedEntry.id)}
-          onDragPassword={props.onDragPassword && (() => props.onDragPassword!(selectedEntry.id))} />}
+          onDragPassword={props.onDragPassword && (() => props.onDragPassword!(selectedEntry.id))} onDragTooSoon={props.onDragTooSoon} />}
     </section> : <div className="entry-list compact-list" ref={listRef} onKeyDown={moveFocus}>
       {props.isLoading && <p className="empty-state-text" role="status">{t.common.loading}</p>}
       {!props.isLoading && groups.length === 0 && <p className="empty-state-text">
