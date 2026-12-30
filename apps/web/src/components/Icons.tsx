@@ -45,6 +45,8 @@ export const CompactIcon = () => <Icon><rect x="7" y="3" width="10" height="18" 
 export const ExpandIcon = () => <Icon><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /><path d="m13 10 2 2-2 2" /></Icon>;
 /** The 表示 menu: a screen, so it is never mistaken for the eye that reveals a secret. */
 export const DisplayIcon = () => <Icon><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M9 20h6M12 16v4" /></Icon>;
+/** The settings for the window: a frame with its title bar. */
+export const WindowIcon = () => <Icon><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M6.5 6.5h.01" /></Icon>;
 export const BackIcon = () => <Icon><path d="m15 6-6 6 6 6" /></Icon>;
 // The detail heading's edit and delete.
 export const PencilIcon = () => <Icon><path d="M4 20h4L18.6 9.4a2.1 2.1 0 0 0-3-3L5 17z" /><path d="m14 8 3 3" /></Icon>;

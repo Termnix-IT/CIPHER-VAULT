@@ -75,6 +75,13 @@ const choose = (page, selector, value) => page.evaluate(`(() => {
 // low word of lParam, the icon's id in the high word.
 // The settings' switch for closing to the tray.
 const TRAY_SWITCH = '.settings-dialog input[aria-labelledby="settings-tray-label"]';
+/** Shows one category of the open settings: security, display or window. */
+const settingsTab = (page, name) => click(page, `.settings-dialog[open] #settings-tab-${name}`);
+const settingsSay = (page, text) => page.evaluate(`document.querySelector(".settings-dialog[open] .settings-status")?.innerText.includes(${JSON.stringify(text)}) ?? false`);
+async function closeSettings(page, label = "閉じる") {
+  await click(page, `.settings-dialog button[aria-label="${label}"]`);
+  await until("the settings closed", () => page.evaluate(`!document.querySelector("dialog[open]")`));
+}
 const TRAY_DOUBLE_CLICK = [0x8001, 0, (1 << 16) | 0x203];
 const WM_ENDSESSION = 0x16;
 /** Whether a process shows its main window, found by its title among its top-level windows. */
@@ -514,10 +521,22 @@ try {
   assert.deepEqual(result.autoLock, { minutes: 15, idleTimeoutMs: 900000, file: '{"autoLockMinutes":15}' }, "a new vault locks after 15 minutes");
   await menu(page, "ツール", "設定…");
   await until("the settings", () => page.evaluate(`document.querySelector(".settings-dialog[open] #settings-auto-lock")?.value === "15"`));
+  // Turning it off asks first, and "no" leaves the time as it was; any other time is saved at once.
   await choose(page, "#settings-auto-lock", "off");
-  await until("the warning", () => page.evaluate(`!!document.querySelector(".settings-warning")`));
+  await until("the question", () => page.evaluate(`!!document.querySelector(".confirm-dialog[open]")`));
+  await click(page, "[data-confirm-cancel]");
+  await until("the question gone", () => page.evaluate(`!document.querySelector(".confirm-dialog")`));
+  assert.equal(await page.evaluate(`document.querySelector("#settings-auto-lock").value`), "15");
+  assert.equal(readFileSync(settingsFile, "utf8"), '{"autoLockMinutes":15}');
+  await choose(page, "#settings-auto-lock", "30");
+  await until("the saved time", () => settingsSay(page, "30分操作がないとロックします"));
+  assert.equal(readFileSync(settingsFile, "utf8"), '{"autoLockMinutes":30}');
+  await choose(page, "#settings-auto-lock", "off");
+  await until("the question again", () => page.evaluate(`!!document.querySelector(".confirm-dialog[open]")`));
+  await click(page, "[data-confirm-accept]");
+  await until("the warning", async () => await settingsSay(page, "自動ロックを無効にしました") && await page.evaluate(`!!document.querySelector(".settings-warning")`));
   await screenshot(page, screenshotDirectory, "tauri-shell-settings");
-  await click(page, '.settings-dialog button[type="submit"]');
+  await closeSettings(page);
   await until("the saved setting", async () => (await status(page)).idleTimeoutMs === null && !(await page.evaluate(`!!document.querySelector("dialog[open]")`)));
   assert.equal(readFileSync(settingsFile, "utf8"), '{"autoLockMinutes":null}');
   const settingSession = JSON.stringify((await status(page)).sessionId);
@@ -713,8 +732,9 @@ try {
   });
   result.hotkey.staleSession = await settle(page, `window.passwordManager.setGlobalShortcut({ shortcut: "Ctrl+Alt+Shift+F11", summonCompact: true }, "00000000-0000-4000-8000-000000000000")`);
   assert.ok(result.hotkey.staleSession.error, "another session cannot change the key");
-  // Through the settings: the key is recorded from a key press, then saved.
+  // Through the settings: the key is recorded from a key press, which saves it.
   await menu(page, "ツール", "設定…");
+  await settingsTab(page, "window");
   await until("the shortcut setting", () => page.evaluate(`document.querySelector(".settings-dialog[open] .shortcut-recorder")?.textContent === "なし"`));
   // A mouse click also focuses the button, which then reads the keys; element.click() alone does not.
   // Recording stops when the window loses the focus, so it is started again until it holds.
@@ -725,13 +745,27 @@ try {
     if (!recorder.matches(".shortcut-recorder--recording")) recorder.click();
     return false;
   })()`));
+  // Escape ends the recording and leaves the settings open.
+  await press(page, "Escape", "Escape", 27, 0);
+  await until("the recording ended", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && document.querySelector(".shortcut-recorder").textContent === "なし"`));
+  await click(page, ".shortcut-recorder");
+  await until("the recorder waiting again", () => page.evaluate(`document.activeElement === document.querySelector(".shortcut-recorder--recording")`));
   await press(page, "KeyK", "K", 75, CTRL);
   await until("the refused key", () => screenHas(page, "Ctrl・Alt・Shiftのうち2つ以上"));
   await press(page, "F11", "F11", 122, CTRL | ALT | SHIFT);
   await until("the recorded key", () => page.evaluate(`document.querySelector(".shortcut-recorder").textContent === "Ctrl+Alt+Shift+F11"`));
+  await until("the saved key", () => settingsSay(page, "Ctrl+Alt+Shift+F11で呼び出せます"));
   await screenshot(page, screenshotDirectory, "tauri-shell-settings-shortcut");
-  await click(page, '.settings-dialog button[type="submit"]');
-  await until("the saved key", async () => !(await page.evaluate(`!!document.querySelector("dialog[open]")`)));
+  // Changes made faster than they are saved all count, and none undoes another.
+  await page.evaluate(`(() => { const press = (id) => document.querySelector(\`.settings-dialog input[aria-labelledby="settings-\${id}-label"]\`).click(); press("compact"); press("notice"); press("tray"); })()`);
+  await until("the last of three quick changes", () => settingsSay(page, "ウィンドウを閉じるとアプリを終了します"));
+  const quick = JSON.parse(readFileSync(prefsFile, "utf8"));
+  assert.deepEqual([quick.summonCompact, quick.trayNotice, quick.closeToTray, quick.globalShortcut], [false, false, false, "Ctrl+Alt+Shift+F11"]);
+  await click(page, TRAY_SWITCH);
+  await until("the tray on again", () => settingsSay(page, "タスクトレイに格納します"));
+  await page.evaluate(`(() => { const press = (id) => document.querySelector(\`.settings-dialog input[aria-labelledby="settings-\${id}-label"]\`).click(); press("compact"); press("notice"); })()`);
+  await until("the notice on again", () => settingsSay(page, "格納したときに通知します"));
+  await closeSettings(page);
   result.hotkey.saved = await page.evaluate("window.passwordManager.getGlobalShortcut()");
   result.hotkey.file = JSON.parse(readFileSync(prefsFile, "utf8"));
   // Another app may already hold the key on this machine; the setting then says so instead of failing silently.
@@ -946,6 +980,7 @@ try {
   await toTray("the open window in the tray");
   writeFileSync(trayFile, "settings");
   await until("the settings from the tray", async () => await backFromTray() && await page.evaluate(`!!document.querySelector(".settings-dialog[open]")`));
+  await settingsTab(page, "window");
   // The settings are switches named by their item's label.
   const trayChecks = `["settings-tray-label", "settings-notice-label", "settings-autostart-label"].map((label) => document.querySelector(\`.settings-dialog input[aria-labelledby="\${label}"]\`)).map((node) => [node.getAttribute("role"), document.getElementById(node.getAttribute("aria-labelledby")).textContent.trim(), node.checked, node.disabled])`;
   await until("the tray settings read", () => page.evaluate(`!document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
@@ -959,8 +994,8 @@ try {
   // The start at sign-in, turned on through the screen. The e2e build writes the entry it would add to
   // the registry into the test folder instead.
   await click(page, '.settings-dialog input[aria-labelledby="settings-autostart-label"]');
-  await click(page, '.settings-dialog button[type="submit"]');
-  await until("the saved tray settings", async () => !(await page.evaluate(`!!document.querySelector("dialog[open]")`)));
+  await until("the saved start at sign-in", () => settingsSay(page, "サインイン時に起動します"));
+  await closeSettings(page);
   const autostartFile = path.join(data, "autostart-e2e.txt");
   result.tray.autostart = { entry: readFileSync(autostartFile, "utf8"), state: (await page.evaluate("window.passwordManager.getDesktopSettings()")).autostart };
   assert.deepEqual(result.tray.autostart, { entry: `"${path.resolve(exe)}" --autostart`, state: { available: true, enabled: true, blocked: false } });
@@ -1095,13 +1130,17 @@ try {
   await until("the form closed", () => page.evaluate(`!document.querySelector(".editor-save-btn")`));
   await menu(page, "Tools", "Settings…");
   await until("the settings in English", () => screenHas(page, "Allow dragging passwords into fields"));
-  result.language.settings = await page.evaluate(`document.querySelector(".settings-dialog").innerText`);
+  result.language.settings = "";
+  for (const name of ["security", "display", "window"]) {
+    await settingsTab(page, name);
+    await until(`the ${name} settings`, () => page.evaluate(`document.querySelector("#settings-panel").getAttribute("aria-labelledby") === "settings-tab-${name}"`));
+    result.language.settings += await page.evaluate(`document.querySelector(".settings-dialog").innerText`);
+  }
   // The languages are named in their own words, and nothing else is left in Japanese.
   assert.equal(japanese.test(result.language.settings.replaceAll("日本語", "")), false, result.language.settings);
   await sleep(500);
   await screenshot(page, screenshotDirectory, "tauri-shell-settings-english");
-  await click(page, '.settings-dialog button[aria-label="Close"]');
-  await until("the settings closed", () => page.evaluate(`!document.querySelector("dialog[open]")`));
+  await closeSettings(page, "Close");
   await sleep(500);
   await screenshot(page, screenshotDirectory, "tauri-shell-english");
   // On the lock screen too, where there is no session.
@@ -1136,10 +1175,14 @@ try {
   await until("the drag setting", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && document.querySelector(${JSON.stringify(DRAG_SWITCH)})?.disabled === false`));
   assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(DRAG_SWITCH)}).checked`), false);
   await click(page, DRAG_SWITCH);
+  // It asks first: until the answer nothing is allowed.
+  await until("the question", () => page.evaluate(`!!document.querySelector(".confirm-dialog[open]")`));
+  assert.equal((await desktopSettings()).dragPassword, false);
+  await click(page, "[data-confirm-accept]");
   await until("the warning", () => page.evaluate(`!!document.querySelector(".settings-dialog[open] .settings-warning")`));
   await sleep(500);
   await screenshot(page, screenshotDirectory, "tauri-shell-settings-drag");
-  await click(page, '.settings-dialog button[type="submit"]');
+  await closeSettings(page);
   await until("the password's handle", async () => !(await page.evaluate(`!!document.querySelector("dialog[open]")`)) && await handles() === 2);
   assert.equal(JSON.parse(readFileSync(prefsFile, "utf8")).dragPassword, true);
   mark = events.length;
@@ -1585,10 +1628,12 @@ try {
 
   // ---- With the tray turned off, closing the window locks the vault, clears this app's copy and exits.
   await menu(page, "ツール", "設定…");
+  await settingsTab(page, "window");
   // Waits for the opening, so the switch read is not the one left from the last time the dialog was open.
-  await until("the tray settings read", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && [...document.querySelectorAll(".settings-dialog input[type=checkbox]")].length === 5 && !document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
+  await until("the tray settings read", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && [...document.querySelectorAll(".settings-dialog input[type=checkbox]")].length === 4 && !document.querySelector(${JSON.stringify(TRAY_SWITCH)}).disabled`));
   await click(page, TRAY_SWITCH);
-  await click(page, '.settings-dialog button[type="submit"]');
+  await until("the tray turned off", () => settingsSay(page, "ウィンドウを閉じるとアプリを終了します"));
+  await closeSettings(page);
   await until("the close button that quits", () => page.evaluate(`!document.querySelector("dialog[open]") && document.querySelector(".window-control--close").getAttribute("aria-label") === "閉じる"`));
   assert.equal(JSON.parse(readFileSync(prefsFile, "utf8")).closeToTray, false);
   assert.deepEqual(await copy(), { value: null });

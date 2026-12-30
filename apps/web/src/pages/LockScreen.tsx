@@ -79,13 +79,17 @@ export function LockScreen({
         {recovery ? <RecoveryForm recoveryKey={recovery} onDirtyChange={onDirtyChange} onBack={() => leaveRecovery(false)} onRecovered={() => leaveRecovery(true)} />
         : <form className="cipher-form" onSubmit={handleSubmit}>
           {recovered ? <p className="lock-recovered" role="status"><CheckIcon /><span>{t.recoveryKey.recovered}</span></p> : null}
+          {/* A new password is typed under a heading that stays, with its one rule beside it; an existing one needs no more than the placeholder. */}
+          {!isConfigured ? <p className="lock-field-head"><label htmlFor="lock-master">{t.lock.master}</label><span id="lock-master-rule">{t.common.twelveOrMore}</span></p> : null}
           <PasswordInput
             className="field-input"
+            id="lock-master"
             name="master"
             label={t.lock.master}
             sending={isSubmitting}
             invalid={passwordRefused && Boolean(message)}
-            placeholder={isConfigured ? t.lock.master : t.lock.masterNew}
+            placeholder={isConfigured ? t.lock.master : undefined}
+            aria-describedby={isConfigured ? undefined : "lock-master-rule"}
             value={masterPassword}
             onChange={(e) => { setMasterPassword(e.target.value); setMismatch(false); if (!isSubmitting) setEdited(true); }}
             required={!isConfigured}
@@ -93,21 +97,23 @@ export function LockScreen({
             autoComplete={isConfigured ? "current-password" : "new-password"}
             autoFocus
           />
-          {!isConfigured ? (
+          {!isConfigured ? <>
+            <p className="lock-field-head"><label htmlFor="lock-confirm">{t.lock.masterAgain}</label></p>
             <PasswordInput
               className="field-input"
+              id="lock-confirm"
               name="confirm"
               label={t.lock.masterAgain}
               sending={isSubmitting}
               invalid={mismatch}
-              placeholder={t.common.again}
               value={confirmPassword}
               onChange={(e) => { setConfirmPassword(e.target.value); setMismatch(false); }}
               required
               minLength={12}
               autoComplete="new-password"
             />
-          ) : null}
+            <p className="lock-hint"><WarningIcon /><span>{t.lock.hint}</span></p>
+          </> : null}
 
           {message ? <p className="lock-message lock-message--error" role="alert"><WarningIcon /><span>{message}</span></p>
             : notice && !recovered ? <p className="lock-message lock-message--notice" role="status">{notice}</p> : null}
@@ -123,7 +129,6 @@ export function LockScreen({
             onClick={() => { setMasterPassword(""); setRecovered(false); setRecovering(true); }}>{t.lock.forgot}</button> : null}
         </form>}
 
-        {!isConfigured ? <p className="lock-hint">{t.lock.hint}</p> : null}
       </section>
     </div>
   );

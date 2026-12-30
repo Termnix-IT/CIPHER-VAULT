@@ -12,7 +12,7 @@ export function applyDesignMode(mode: DesignMode) {
   document.documentElement.dataset.design = mode;
 }
 
+/** False when it could not be kept: the mode then lasts for this run only. */
 export function saveDesignMode(mode: DesignMode) {
-  // A failed save only means the next launch starts with the default design.
-  try { localStorage.setItem(STORAGE_KEY, mode); } catch { /* keep the mode for this run */ }
+  try { localStorage.setItem(STORAGE_KEY, mode); return true; } catch { return false; }
 }

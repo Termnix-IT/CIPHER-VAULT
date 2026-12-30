@@ -260,6 +260,9 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .cipher-form { display: grid; gap: 12px; text-align: left; }
 .cipher-form .field-input { height: 44px; }
 .cipher-form .btn { margin-top: 4px; }
+.lock-field-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 12px; margin-bottom: -6px; font-size: 13px; }
+.lock-field-head label { color: var(--text); font-weight: 500; }
+.lock-field-head span { color: var(--text-dim); font-size: 12px; }
 .lock-message { font-size: 13px; text-align: left; word-break: auto-phrase; }
 .lock-message--error { display: flex; gap: 8px; color: var(--danger); }
 .lock-message--error svg { flex-shrink: 0; width: 16px; height: 16px; margin-top: 2px; }
@@ -278,7 +281,8 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .lock-panel--recovery { padding-block: 28px 20px; }
 .lock-panel--recovery .lock-mark { display: none; }
 .lock-panel--recovery .lock-title { margin-bottom: 20px; }
-.lock-hint { margin-top: 16px; font-size: 13px; color: var(--text-dim); }
+.lock-hint { display: flex; gap: 8px; font-size: 13px; color: var(--text); text-align: left; word-break: auto-phrase; }
+.lock-hint svg { flex-shrink: 0; width: 16px; height: 16px; margin-top: 2px; color: var(--warning); }
 .lock-legacy { margin-bottom: 20px; padding: 12px 14px; display: grid; gap: 6px; text-align: left; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--raised); font-size: 13px; }
 .lock-legacy p { word-break: auto-phrase; }
 .lock-legacy p + p { color: var(--text-dim); }
@@ -644,7 +648,7 @@ input::-ms-reveal, input::-ms-clear { display: none; }
   height: 56px; flex-shrink: 0; padding: 0 12px 0 24px; display: flex; align-items: center; gap: 12px;
   border-bottom: 1px solid transparent;
 }
-.vault-tool-heading h2 {
+.vault-tool-heading :is(h2, h3) {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 15px; font-weight: 600; color: var(--text-strong); letter-spacing: .02em;
 }
@@ -669,7 +673,7 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .dialog-actions { display: flex; gap: 8px; flex-shrink: 0; }
 
 /* The pieces the bodies share: a section title, a lead, fields named above their input, notes and notices. */
-.dialog-section-title, .settings-section-title { margin-bottom: 16px; font-size: 12px; font-weight: 600; color: var(--text-dim); letter-spacing: .04em; }
+.dialog-section-title { margin-bottom: 16px; font-size: 12px; font-weight: 600; color: var(--text-dim); letter-spacing: .04em; }
 .dialog-lead { color: var(--text-dim); font-size: 13px; line-height: 1.7; word-break: auto-phrase; }
 .dialog-form { display: grid; gap: 20px; }
 .vault-tool-field { display: grid; gap: 8px; color: var(--text); font-size: 13px; font-weight: 500; line-height: 1.5; }
@@ -825,11 +829,9 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .recovery-key-actions .btn svg { width: 14px; height: 14px; }
 .recovery-key-actions .field-note { margin: 0 0 0 4px; color: var(--text); }
 .recovery-key-actions + .dialog-result { margin-top: -8px; }
-:is(.settings-recovery-key, .settings-hello) .settings-note-line:first-child { color: var(--text); }
 .dialog-form .recovery-key-lock-note { margin-top: -8px; }
 .recovery-key-result:not(:first-child) { margin-top: 20px; }
 .recovery-key-field textarea { min-height: 0; width: 100%; padding: 10px 12px; resize: none; font: 15px/1.7 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
-.settings-row-actions { display: flex; gap: 8px; }
 
 /* ---- New group: a name, then the items to put in it; the list takes the rest of the frame. */
 .group-dialog-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -870,42 +872,55 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 
 /* =============================
    SETTINGS
-   Sections are set apart by space and one faint line; inside one, each item reads from its name and
-   one-line note on the left to its control, flush right, on the right. What changes at once through its
-   own dialog sits first, in a framed group marked as such; a setting that follows another is set in a
-   little under it. The frame is the standard dialog's (DIALOGS).
+   The categories on the left, on the window's darker ground; the chosen one's items on the right. Items that
+   belong together share one raised card, so what goes with what is read from the surfaces. In a card every item
+   has the same shape: its name and note on the left, its control on the right, a warning or an error below both.
+   Wider than the other dialogs for the sake of the categories; the height and the close button's corner are theirs.
    ============================= */
-.settings-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.settings-section { padding-block: 16px 24px; }
-.settings-section:last-of-type { padding-bottom: 0; }
-.settings-section + .settings-section { border-top: 1px solid var(--border-subtle); padding-top: 24px; }
-.settings-section > * + * { margin-top: 20px; }
-.settings-section > .settings-warning, .settings-section > .settings-error { margin-top: 12px; }
-.settings-section > .settings-row--sub { margin-top: 8px; }
-.settings-section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
-.settings-section-head .settings-section-title { margin: 0; }
-.settings-tag { padding: 1px 6px; border-radius: var(--radius); background: var(--raised); color: var(--text-dim); font-size: 12px; line-height: 1.6; }
-.settings-cards { border: 1px solid var(--border); border-radius: var(--radius); }
-.settings-card { padding: 12px 14px; }
-.settings-card + .settings-card { border-top: 1px solid var(--border-subtle); }
-/* The framed group is set apart by its frame, so no line follows it. */
-.settings-section:has(> .settings-cards) + .settings-section { border-top: 0; padding-top: 8px; }
-.settings-row--sub { margin-left: 2px; padding-left: 14px; border-left: 2px solid var(--border-subtle); }
-.settings-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 32px; }
-/* A switch lines up with the item's name rather than the middle of a long note. */
-label.settings-row { align-items: start; cursor: pointer; }
-/* A select or the key field lines up with the item's name too, centered on its line. */
-.settings-row:not(.settings-card) { align-items: start; }
-.settings-row:not(.settings-card) > :is(.settings-select, .settings-shortcut) { margin-top: -7px; }
-label.settings-row:has(.settings-switch:disabled) { cursor: default; }
-.settings-row-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.settings-row-label { color: var(--text); font-size: 13px; font-weight: 500; line-height: 1.5; }
+.settings-dialog { width: min(800px, calc(100vw - 32px)); }
+.settings-dialog[open] { flex-direction: row; }
+.settings-nav { width: 216px; flex-shrink: 0; padding: 0 8px 8px; border-right: 1px solid var(--border); background: var(--bg); }
+.settings-nav h2 { padding: 0 12px; font-size: 15px; font-weight: 600; line-height: 56px; color: var(--text-strong); letter-spacing: .02em; }
+.settings-tabs { display: grid; gap: 2px; }
+.settings-tab {
+  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 12px; border: 0; border-radius: var(--radius);
+  background: transparent; color: var(--text-dim); font-size: 13px; line-height: 1.4; text-align: left; white-space: nowrap; transition: background 120ms ease, color 120ms ease;
+}
+.settings-tab svg { width: 16px; height: 16px; flex-shrink: 0; }
+.settings-tab:hover { background: var(--hover); color: var(--text); }
+.settings-tab[aria-selected="true"] { background: var(--selected); color: var(--text-strong); font-weight: 500; }
+.settings-tab:focus-visible { outline-offset: -2px; }
+.settings-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.settings-body { display: grid; align-content: start; gap: 12px; padding-top: 4px; }
+/* What the last change did. It keeps its place while it only says how changes are saved. */
+.settings-status { flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-height: 44px; padding: 8px 24px; border-top: 1px solid var(--border-subtle); color: var(--text-dim); font-size: 12px; line-height: 1.5; word-break: auto-phrase; }
+.settings-said { display: flex; align-items: center; gap: 8px; color: var(--text); }
+.settings-said svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--success); }
+.settings-said--warn svg { color: var(--warning); }
+.settings-said--failed, .settings-said--failed svg { color: var(--danger); }
+/* A change of this category could not be saved; it is said here too, since another category may be on the screen. */
+.settings-tab-problem { display: flex; margin-left: auto; color: var(--danger); }
+
+.settings-card { border-radius: var(--radius-lg); background: var(--raised); }
+.settings-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 24px; padding: 14px 16px; }
+.settings-row + .settings-row { border-top: 1px solid var(--border); }
+.settings-row > :is(.settings-warning, .settings-error) { grid-column: 1 / -1; }
+.settings-row-press { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 24px; cursor: pointer; }
+.settings-row-press:has(.settings-switch:disabled) { cursor: default; }
+.settings-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.settings-row-label { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; color: var(--text-strong); font-size: 14px; font-weight: 500; line-height: 1.5; }
 .settings-row-note { color: var(--text-dim); font-size: 12px; line-height: 1.65; }
 /* Japanese lines break between phrases rather than inside a word. */
 .settings-row-label, .settings-row-note { word-break: auto-phrase; }
 .settings-note-line { display: block; }
-.settings-note-line + .settings-note-line { margin-top: 4px; }
-.settings-row:has(.settings-switch:disabled) .settings-row-text { opacity: .7; }
+.settings-note-line .mono { color: var(--text); }
+.settings-row-press:has(.settings-switch:disabled) .settings-row-text { opacity: .6; }
+.settings-row-control { display: flex; align-items: center; gap: 8px; }
+/* On or off at a glance: a word with its own mark, so the color is not the only sign. */
+.settings-state { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text-dim); font-size: 11px; font-weight: 500; line-height: 18px; }
+.settings-state svg { width: 11px; height: 11px; stroke-width: 2.4; }
+.settings-state--on { border-color: color-mix(in srgb, var(--success) 45%, transparent); color: var(--success); }
+.settings-state--stopped { border-color: color-mix(in srgb, var(--warning) 45%, transparent); color: var(--warning); }
 
 .settings-select {
   width: auto; min-width: 140px; max-width: 260px; height: 34px; padding: 0 8px; border: 1px solid var(--control-border); border-radius: var(--radius);
@@ -915,43 +930,53 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .settings-select:hover:not(:disabled) { border-color: var(--control-border-hover); }
 .settings-select:focus-visible { outline: none; border-color: var(--accent); }
 .settings-select option { background: var(--raised); color: var(--text); }
-/* A select is as wide as its longest choice. */
 .settings-shortcut { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.settings-shortcut-clear { width: 34px; height: 34px; border: 1px solid var(--control-border); background: var(--raised); }
-.settings-shortcut-clear:disabled { background: transparent; }
+.settings-shortcut-clear { width: 34px; height: 34px; border: 1px solid var(--control-border); }
 /* Reads like a field, but it records the next key press instead of taking text. */
 .shortcut-recorder {
-  width: 224px; min-width: 0; height: 34px; padding: 0 10px; display: flex; align-items: center;
-  border: 1px solid var(--control-border); border-radius: var(--radius); background: var(--raised);
+  width: 184px; min-width: 0; height: 34px; padding: 0 10px; display: flex; align-items: center;
+  border: 1px solid var(--control-border); border-radius: var(--radius);
   color: var(--text); font: 13px var(--font-mono); text-align: left; white-space: nowrap; overflow: hidden;
   transition: border-color 120ms ease;
 }
 .shortcut-recorder:hover:not(:disabled) { border-color: var(--control-border-hover); }
 .shortcut-recorder:focus-visible { outline: none; border-color: var(--accent); }
-.shortcut-recorder--empty { font-family: var(--font-ui); }
+.shortcut-recorder--empty { color: var(--text-dim); font-family: var(--font-ui); }
 .shortcut-recorder--recording { border-color: var(--accent); color: var(--accent); font-family: var(--font-ui); font-size: 12px; }
-/* A checkbox drawn as a switch: the setting takes effect as a state, on or off, once saved. The track
-   follows the design's corner radius, so it stays square in シンプル. */
-.settings-dialog .settings-switch {
-  appearance: none; position: relative; flex-shrink: 0; width: 34px; height: 20px; margin-top: 0;
-  border: 1px solid var(--border-strong); border-radius: calc(var(--radius) + 1px); background: var(--raised);
+/* On a card, what is typed into or chosen from is sunk into it. */
+.settings-card :is(.settings-select, .shortcut-recorder, .settings-shortcut-clear, .settings-switch) { background: var(--surface); }
+.settings-design { height: 34px; border-color: var(--control-border); background: var(--surface); }
+.settings-design button { border-color: var(--control-border); }
+.settings-design button[aria-pressed="true"] { background: var(--pressed); color: var(--text-strong); }
+
+/* Turning off a way in: a button like the others here, red only when it is about to be pressed. */
+.settings-disable { color: var(--text-dim); }
+.settings-disable:hover:not(:disabled), .settings-disable:focus-visible { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+.settings-disable:focus-visible { outline-color: var(--danger); }
+/* A checkbox drawn as a switch: it takes effect at once. The track follows the design's corner radius, so it
+   stays square in シンプル. */
+.settings-card .settings-switch {
+  appearance: none; position: relative; flex-shrink: 0; width: 38px; height: 22px; margin: 0;
+  border: 1px solid var(--control-border); border-radius: calc(var(--radius) + 1px);
   cursor: pointer; transition: background 140ms ease, border-color 140ms ease;
 }
-.settings-dialog .settings-switch::before {
-  content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px;
+.settings-card .settings-switch::before {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px;
   border-radius: max(1px, calc(var(--radius) - 1px)); background: var(--text-dim);
   transition: transform 160ms var(--ease), background 140ms ease;
 }
-.settings-dialog .settings-switch:checked { border-color: var(--accent); background: var(--accent); }
-.settings-dialog .settings-switch:checked::before { transform: translateX(14px); background: var(--on-accent); }
-.settings-row:hover .settings-switch:not(:disabled):not(:checked) { border-color: var(--text-faint); }
-.settings-row:hover .settings-switch:checked:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
-.settings-dialog .settings-switch:disabled { opacity: .45; cursor: default; }
+.settings-card .settings-switch:checked { border-color: var(--accent); background: var(--accent); }
+.settings-card .settings-switch:checked::before { transform: translateX(16px); background: var(--on-accent); }
+.settings-row-press:hover .settings-switch:not(:disabled):not(:checked) { border-color: var(--control-border-hover); }
+.settings-row-press:hover .settings-switch:checked:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
+.settings-card .settings-switch:disabled { opacity: .7; cursor: default; }
 /* A switch that cannot be used now keeps where its knob is, but only a usable one shows the accent. */
-.settings-dialog .settings-switch:disabled:checked { border-color: var(--border-strong); background: var(--border-strong); }
-.settings-dialog .settings-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-card .settings-switch:disabled:checked { border-color: var(--border-strong); background: var(--border-strong); }
+.settings-card .settings-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-row > .settings-warning, .settings-row > .settings-error { margin-top: 10px; }
 .settings-error { color: var(--danger); font-size: 12px; line-height: 1.6; }
-.settings-body > .settings-error { margin-top: 4px; }
+.settings-row > .settings-error { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 8px; word-break: auto-phrase; }
+.settings-row > .settings-error svg { width: 16px; height: 16px; margin-top: 2px; }
 
 /* =============================
    COMPACT VIEW
@@ -963,9 +988,10 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .compact-pin--on, .compact-pin--on:hover:not(:disabled) { color: var(--accent); }
 .compact-list .entry-row { height: 48px; }
 .compact-detail { --detail-pad-right: 12px; flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
-.compact-detail-head { height: 56px; padding: 0 8px 0 4px; display: flex; align-items: center; gap: 8px; flex-shrink: 0; border-bottom: 1px solid var(--border); }
+.compact-detail-head { min-height: 56px; padding: 8px 8px 8px 4px; display: flex; align-items: center; gap: 8px; flex-shrink: 0; border-bottom: 1px solid var(--border); }
 .compact-detail-heading { flex: 1; min-width: 0; }
-.compact-detail-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; line-height: 1.35; }
+/* The whole name, since this narrow view has no other place that shows it. One of many lines scrolls, so the values keep their room. */
+.compact-detail-title { max-height: calc(6lh); overflow-y: auto; overflow-wrap: anywhere; font-size: 15px; font-weight: 500; line-height: 1.35; }
 .compact-detail > .empty-state-text { padding: 16px 12px; }
 .entry-editor--compact .editor-scroll { padding: 4px 12px 16px; }
 .entry-editor--compact .entry-view-field { --field-label: 84px; }
@@ -1055,8 +1081,8 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 [data-design="luminous"] .favorites-toggle--on svg { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--warning) 45%, transparent)); }
 [data-design="luminous"] .settings-select:focus-visible,
 [data-design="luminous"] .shortcut-recorder:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft); }
-[data-design="luminous"] .settings-dialog .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); }
-[data-design="luminous"] .settings-row:hover .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); filter: brightness(1.08); }
+[data-design="luminous"] .settings-card .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); }
+[data-design="luminous"] .settings-row-press:hover .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); filter: brightness(1.08); }
 [data-design="luminous"] .btn--primary:disabled { background: var(--raised); border-color: var(--border); box-shadow: none; filter: none; }
 [data-design="luminous"] .compact-view {
   margin: 8px; border: 1px solid var(--panel-edge); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--panel-shadow);
@@ -1085,6 +1111,29 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
   .audit-filter-group { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
   .audit-filter-label { line-height: 1.6; }
 }
+/* The settings: with no room for the categories beside the items, they become a row above them. */
+@media (max-width: 640px) {
+  .settings-dialog[open] { flex-direction: column; }
+  .settings-nav { width: auto; padding: 0 12px 8px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .settings-nav h2 { padding: 0 4px; line-height: 48px; }
+  .settings-tabs { grid-auto-flow: column; grid-auto-columns: auto; justify-content: start; }
+  .settings-tab { padding-inline: 10px; white-space: normal; }
+  .settings-tab > svg { display: none; }
+  .settings-pane { min-height: 0; }
+  .settings-heading { position: absolute; top: 0; right: 0; height: 48px; padding: 0 8px; }
+  .settings-heading h3 { display: none; }
+  .settings-body { padding: 12px; }
+  .settings-row { padding: 12px; }
+  .settings-status { padding-inline: 16px; }
+}
+/* Where the key's field would squeeze its note, it goes under it; the narrowest window does so with every control but a switch. */
+@media (max-width: 800px) {
+  .settings-hotkey { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+}
+@media (max-width: 500px) {
+  .settings-row:not(.settings-row--switch) { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+  .settings-row-control > .settings-select { width: 100%; max-width: none; }
+}
 /* The compact view: a value under its name gets the width of both columns, so an ID or a URL does not lose its last letters to a second line. */
 @media (max-width: 440px) {
   .entry-editor--compact .entry-view-field { grid-template-columns: minmax(0, 1fr) var(--field-actions); padding-block: 8px; }
@@ -1097,14 +1146,6 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
   .lock-shell { padding: 24px 12px; }
   .lock-panel { padding: 32px 20px; }
   .cipher-form .field-input::placeholder { font-size: 13px; }
-  .settings-recovery-key, .settings-hello, .settings-row:has(> .settings-select, > .settings-shortcut) { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
-  .settings-row:not(.settings-card) > :is(.settings-select, .settings-shortcut) { margin-top: 0; }
-  .settings-row { column-gap: 16px; }
-  .settings-section > .settings-row--sub { margin-top: 16px; }
-  /* The unsaved note takes its own line above the buttons rather than a narrow column beside them. */
-  .settings-footer { flex-wrap: wrap; row-gap: 8px; }
-  .settings-footer .dialog-footer-meta:not(:empty) { flex-basis: 100%; }
-  .settings-footer .dialog-actions { margin-left: auto; }
   .recovery-key-lines li { gap: 10px; font-size: 14px; white-space: nowrap; }
   .recovery-key-dialog .dialog-footer { flex-wrap: wrap; }
 }

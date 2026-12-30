@@ -405,7 +405,7 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
           {viewField(t.labels.expiry, entry.apiKey.expiresOn ?? "")}
         </> : entry.type === "creditCard" ? <>
           {secretView("cardNumber", t.labels.cardNumber, entry.card.number, `•••• •••• •••• ${entry.card.number.replace(/\D/g, "").slice(-4)}`)}
-          {viewField(t.labels.cardholder, entry.card.cardholder)}
+          {viewField(t.labels.cardholder, entry.card.cardholder, true)}
           {viewField(t.labels.expiry, entry.card.expiryMonth ?? "")}
           {secretView("securityCode", t.labels.securityCode, entry.card.securityCode, "•••")}
         </> : entry.type === "financial" ? <>

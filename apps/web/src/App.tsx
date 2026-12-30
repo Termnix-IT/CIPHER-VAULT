@@ -444,7 +444,7 @@ export function App() {
   function handleDesignModeChange(mode: DesignMode) {
     setDesignMode(mode);
     applyDesignMode(mode);
-    saveDesignMode(mode);
+    return saveDesignMode(mode);
   }
 
   function handleSidebarCollapsedChange(collapsed: boolean) {
@@ -703,7 +703,7 @@ export function App() {
     isAlwaysOnTop={isAlwaysOnTop}
     onAlwaysOnTopChange={(onTop) => { void handleAlwaysOnTopChange(onTop); }}
     languageSetting={languageState?.setting ?? null}
-    onLanguageChange={(setting) => { void handleLanguageChange(setting).catch((error) => showError(failure(error, (m) => m.languageFailed))); }}
+    onLanguageChange={(setting) => { void (vaultStatus?.isUnlocked ? serialWrite(() => handleLanguageChange(setting)) : handleLanguageChange(setting)).catch((error) => showError(failure(error, (m) => m.languageFailed))); }}
     onOpenSettings={() => setSettingsOpen(true)}
     onMaintenance={handleOpenMaintenance}
     closeToTray={closeToTray}
@@ -807,8 +807,9 @@ export function App() {
           onSubmit={handleVaultSubmit}
         />
       )}
-      <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onSaved={(message) => showNotice(message)}
-        onDesktopSettings={showDesktopSettings} language={languageState} onLanguageChange={handleLanguageChange}
+      <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onWrite={serialWrite}
+        onLateFailure={(cause) => { if (statusRef.current?.isUnlocked && !(cause instanceof VaultSessionChangedError)) showError(failure(cause, (m) => m.settingsFailed)); }}
+        onDesktopSettings={showDesktopSettings} language={languageState} onLanguageChange={handleLanguageChange} designMode={designMode} onDesignModeChange={handleDesignModeChange}
         recoveryKey={vaultStatus.recoveryKey} onRecoveryKey={setRecoveryKeyPurpose}
         hello={vaultStatus.windowsHello} onHello={setHelloPurpose} />
       {/* After the settings, so it lies over them. It is gone, with the key it shows, as soon as the vault locks. */}
