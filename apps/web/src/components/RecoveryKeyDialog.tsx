@@ -4,6 +4,7 @@ import { cancelRecoveryKey, confirmRecoveryKey, copyText, disableRecoveryKey, pr
 import { askConfirm } from "../lib/confirm";
 import { errorText, t, type LiveText } from "../lib/i18n";
 import { showModalDialog } from "../lib/modal";
+import { PasswordInput } from "./FieldInput";
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, WarningIcon } from "./Icons";
 import { RecoveryKeyField } from "./RecoveryKeyField";
 
@@ -125,7 +126,7 @@ export function RecoveryKeyDialog({ purpose, onClose }: { purpose: RecoveryKeyPu
         {purpose === "enable" && <div className="dialog-notice dialog-notice--warning" role="note"><WarningIcon /><p><strong>{t.recoveryKey.risk}</strong>{t.common.sentenceGap}{t.recoveryKey.riskNote}</p></div>}
         {purpose !== "enable" && <div className={`dialog-notice${purpose === "reissue" ? " dialog-notice--warning" : ""}`} role="note"><WarningIcon /><p><strong>{t.recoveryKey.oldCopies}</strong>{t.common.sentenceGap}{t.recoveryKey.oldCopiesNote}</p></div>}
         <label className="vault-tool-field">{t.recoveryKey.master}
-          <input data-first type="password" name="recovery-master" autoComplete="current-password" maxLength={1048576} required disabled={busy} value={master} onChange={(event) => setMaster(event.target.value)} /></label>
+          <PasswordInput data-first label={t.recoveryKey.master} name="recovery-master" autoComplete="current-password" maxLength={1048576} required disabled={busy} value={master} onChange={(event) => setMaster(event.target.value)} /></label>
       </form>}
       {step === "show" && prepared && <div className="dialog-form">
         <p className="dialog-lead">{t.recoveryKey.shown}</p>

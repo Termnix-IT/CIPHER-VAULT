@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
 import { cancelVaultMaintenance, fetchVaultStatus, runVaultMaintenance } from "../lib/api";
+import { FieldInput, PasswordInput } from "./FieldInput";
 import { CheckIcon, CloseIcon, InfoIcon, WarningIcon } from "./Icons";
 import { showModalDialog } from "../lib/modal";
 import { errorText, t } from "../lib/i18n";
@@ -25,7 +26,7 @@ export function VaultMaintenance({ status, requested, opened, onClose }: { statu
   const showForm = !unavailable && !processing && !lockedResult;
 
   function clearSecrets() {
-    form.current?.querySelectorAll<HTMLInputElement>('input[type="password"]').forEach(input => { input.value = ""; });
+    form.current?.querySelectorAll<HTMLInputElement>('.password-input-wrap > input').forEach(input => { input.value = ""; });
     setFields(empty()); setAcknowledged(false);
   }
   useEffect(() => { alive.current = true; return () => { alive.current = false; if (busyRef.current) void cancelVaultMaintenance(source.current).catch(() => undefined); }; }, []);
@@ -96,22 +97,22 @@ export function VaultMaintenance({ status, requested, opened, onClose }: { statu
             <p><strong>{t.maintenance.recoveryKeyStops}</strong>{t.common.sentenceGap}{t.maintenance.recoveryKeyStopsNote}</p></div>}
           {!recover && status.windowsHello?.state === "on" && <div className="dialog-notice" role="note"><InfoIcon />
             <p>{t.maintenance.helloStops}</p></div>}
-          {/* The labels stay siblings, in this order; space, not headings, sets the current password, the new one and the recovery one apart. */}
+          {/* The labels stay siblings, in this order; space and a line, not headings, set the current password, the new one and the recovery one apart. */}
           <div className="maintenance-fields">
             <label className="vault-tool-field">{recover ? t.maintenance.masterBefore : t.maintenance.masterCurrent}
-              <input ref={firstInput} type="password" autoComplete="current-password" maxLength={1048576} value={fields.master} onChange={e => setFields({ ...fields, master: e.target.value })} /></label>
+              <PasswordInput ref={firstInput} label={recover ? t.maintenance.masterBefore : t.maintenance.masterCurrent} autoComplete="current-password" maxLength={1048576} required value={fields.master} onChange={e => setFields({ ...fields, master: e.target.value })} /></label>
             <label className="vault-tool-field maintenance-group-start">{recover ? t.maintenance.masterChosen : t.maintenance.masterNew}
-              <input type="password" autoComplete="new-password" minLength={12} maxLength={1048576} required placeholder={t.common.twelveOrMore} value={fields.next} onChange={e => setFields({ ...fields, next: e.target.value })} /></label>
+              <PasswordInput label={recover ? t.maintenance.masterChosen : t.maintenance.masterNew} autoComplete="new-password" minLength={12} maxLength={1048576} required placeholder={t.common.twelveOrMore} value={fields.next} onChange={e => setFields({ ...fields, next: e.target.value })} /></label>
             <label className="vault-tool-field">{t.common.again}
-              <input type="password" autoComplete="new-password" minLength={12} maxLength={1048576} required value={fields.nextConfirm} onChange={e => setFields({ ...fields, nextConfirm: e.target.value })} /></label>
+              <PasswordInput label={t.common.again} autoComplete="new-password" minLength={12} maxLength={1048576} required value={fields.nextConfirm} onChange={e => setFields({ ...fields, nextConfirm: e.target.value })} /></label>
             <label className="vault-tool-field maintenance-group-start">{t.maintenance.recovery}
-              <input type="password" autoComplete={recover ? "off" : "new-password"} minLength={12} maxLength={1024} required placeholder={recover ? undefined : t.common.twelveOrMore}
+              <PasswordInput label={t.maintenance.recovery} autoComplete={recover ? "off" : "new-password"} minLength={12} maxLength={1024} required placeholder={recover ? undefined : t.common.twelveOrMore}
                 aria-describedby={recover ? undefined : "maintenance-backup-note"} value={fields.backup} onChange={e => setFields({ ...fields, backup: e.target.value })} /></label>
             {!recover && <p className="field-note" id="maintenance-backup-note">{reset ? t.maintenance.recoveryNoteReset : t.maintenance.recoveryNote}</p>}
             {!recover && <label className="vault-tool-field">{t.common.again}
-              <input type="password" autoComplete="new-password" minLength={12} maxLength={1024} required value={fields.backupConfirm} onChange={e => setFields({ ...fields, backupConfirm: e.target.value })} /></label>}
+              <PasswordInput label={t.common.again} autoComplete="new-password" minLength={12} maxLength={1024} required value={fields.backupConfirm} onChange={e => setFields({ ...fields, backupConfirm: e.target.value })} /></label>}
           </div>
-          {reset && <label className="maintenance-acknowledgement"><input type="checkbox" required checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />{t.maintenance.acknowledge}</label>}
+          {reset && <label className="maintenance-acknowledgement"><FieldInput type="checkbox" required checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />{t.maintenance.acknowledge}</label>}
         </form>}
       {(message || error) && <div className="maintenance-result">
         {message && <p role="status" className="dialog-result dialog-result--done"><CheckIcon /><span>{message}</span></p>}

@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, FormEvent, ReactNode } from "react";
 import type { FinancialExtraSecret, VaultEntry, VaultEntryType, VaultEntryUpsertPayload } from "@password-manager/shared/types";
-import { CheckIcon, CloseIcon, CopyIcon, ExternalLinkIcon, EyeIcon, TrashIcon } from "./Icons";
+import { FieldInput, RevealButton, nextVisibility, type Visibility } from "./FieldInput";
+import { CheckIcon, CloseIcon, CopyIcon, ExternalLinkIcon, TrashIcon } from "./Icons";
 import { entryTypeLabel } from "../lib/entry-list";
 import { askConfirm } from "../lib/confirm";
 import { t } from "../lib/i18n";
@@ -16,8 +17,9 @@ type Draft = {
 type DraftText = Exclude<keyof Draft, "type" | "extraSecrets">;
 type DraftSecret = "password" | "apiKey" | "cardNumber" | "securityCode" | "tradingPassword";
 type SecretField = DraftSecret | `extra-${number}`;
-type Visibility = "hidden" | "armed" | "visible";
 type DragField = "loginId" | "password";
+/** Shown in the monospaced font in the details, so the form uses it too and a value looks the same in both. */
+const MONO_FIELDS: DraftText[] = ["loginId", "keyId", "url", "cardholder", "expiresOn", "expiryMonth"];
 /** How long a value is held still before it can be dragged, and how far the pointer may wander meanwhile. */
 const DRAG_HOLD_MS = 500;
 const DRAG_SLOP_PX = 4;
@@ -85,6 +87,12 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     setShowExtras(Boolean(next.group || next.tags || next.notes));
     setCopiedLabel(null); copyRequest.current++; draftEpoch.current++; endHold(); setDraggingLoginId(false);
   }, [entry, editing]);
+  // Back from the tray, nothing is shown until it is asked for again.
+  useEffect(() => {
+    const hide = () => setVisibility(hiddenSecrets());
+    window.addEventListener("cipher-vault-concealed", hide);
+    return () => window.removeEventListener("cipher-vault-concealed", hide);
+  }, []);
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; draftEpoch.current++; copyRequest.current++; onDirtyChange(false); }; }, [onDirtyChange]);
   useEffect(() => {
@@ -115,12 +123,6 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     };
   }, [holding]);
   useEffect(() => () => { if (hold.current) window.clearTimeout(hold.current.timer); }, []);
-  const armedField = (Object.keys(visibility) as SecretField[]).find((key) => visibility[key] === "armed");
-  useEffect(() => {
-    if (!armedField) return;
-    const timer = window.setTimeout(() => setVisibility((current) => ({ ...current, [armedField]: current[armedField] === "armed" ? "hidden" : current[armedField] })), 3000);
-    return () => window.clearTimeout(timer);
-  }, [armedField]);
 
   // A revealed secret leaves the screen only by a copy or its handle. A selection can begin outside the
   // value and reach over it, so no text on the page is dragged while a secret is shown.
@@ -200,8 +202,9 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     catch { /* Keep the draft open; the app displays the save error. */ }
   }
   function field(key: DraftText, label: string, required = false, inputType = "text", placeholder?: string) {
-    return <label className="editor-field"><span className="form-label">{label}{required && <span className="form-required" aria-hidden="true">{t.common.required}</span>}</span>
-      <input className="form-input" type={inputType} value={draft[key]} required={required} disabled={busy || isGenerating}
+    // The key keeps one field's message from staying on the field that takes its place when the type changes.
+    return <label className="editor-field" key={key}><span className="form-label">{label}{required && <span className="form-required" aria-hidden="true">{t.common.required}</span>}</span>
+      <FieldInput className={`form-input ${MONO_FIELDS.includes(key) ? "form-input--mono" : ""}`} type={inputType} value={draft[key]} required={required} disabled={busy || isGenerating}
         placeholder={placeholder ?? (inputType === "month" ? "YYYY-MM" : inputType === "date" ? "YYYY-MM-DD" : undefined)}
         autoFocus={key === "serviceName"} autoComplete="off" onChange={(event) => change(key, event.target.value)} />
       <span />
@@ -216,41 +219,25 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
     </button>;
   }
   function secretToggle(key: SecretField, label: string, dragging = false) {
-    const state = visibility[key] ?? "hidden"; // Extra secrets have no entry until first toggled.
-    const hintId = `${fieldId}-${key}-hint`;
-    return <span className="password-visibility-wrap">
-      <button className="icon-btn password-visibility-btn" type="button" disabled={busy || isGenerating || dragging}
-        aria-label={state === "visible" ? t.editor.hide(label) : t.editor.show(label)}
-        aria-pressed={state === "visible"} aria-describedby={hintId}
-        data-tooltip={state === "visible" ? t.editor.hide(label) : t.editor.show(label)}
-        onKeyDown={(event) => {
-          // Holding a key must never count as the two deliberate activations needed to reveal.
-          if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
-        }}
-        onBlur={() => setVisibility((current) => ({ ...current, [key]: current[key] === "armed" ? "hidden" : current[key] }))}
-        onClick={() => setVisibility((current) => {
-          const next = { ...current };
-          for (const field of Object.keys(next) as SecretField[]) if (next[field] === "armed") next[field] = "hidden";
-          next[key] = current[key] === "armed" ? "visible" : current[key] === "visible" ? "hidden" : "armed";
-          return next;
-        })}>
-        <EyeIcon crossed={state === "visible"} />
-      </button>
-      <span id={hintId} className="password-visibility-hint" role="status">{state === "armed" ? t.editor.showAgain : ""}</span>
-    </span>;
+    return <RevealButton label={label} state={visibility[key] ?? "hidden" /* Extra secrets have no entry until first toggled. */} disabled={busy || isGenerating || dragging}
+      onDisarm={() => setVisibility((current) => ({ ...current, [key]: current[key] === "armed" ? "hidden" : current[key] }))}
+      onPress={() => setVisibility((current) => {
+        const next = { ...current };
+        for (const field of Object.keys(next) as SecretField[]) if (next[field] === "armed") next[field] = "hidden";
+        next[key] = nextVisibility(current[key]);
+        return next;
+      })} />;
   }
   function extraSecretInput(secret: FinancialExtraSecret, index: number) {
     const key = `extra-${index}` as const;
     const label = secret.label.trim() || t.editor.extraSecret(index + 1);
     return <div className="editor-field editor-extra-secret" key={index}>
-      <input className="form-input" aria-label={t.editor.extraSecretName(index + 1)} placeholder={t.editor.namePlaceholder} required disabled={busy || isGenerating}
+      <FieldInput className="form-input" aria-label={t.editor.extraSecretName(index + 1)} placeholder={t.editor.namePlaceholder} required disabled={busy || isGenerating}
         autoComplete="off" value={secret.label} onChange={(event) => changeExtraSecret(index, { label: event.target.value })} />
-      <div className="password-input-wrap">
-        <input className="form-input" aria-label={t.editor.valueOf(label)} type={visibility[key] === "visible" ? "text" : "password"}
-          autoComplete="new-password" spellCheck={false} required disabled={busy || isGenerating}
-          value={secret.value} onChange={(event) => changeExtraSecret(index, { value: event.target.value })} />
-        {secretToggle(key, label)}
-      </div>
+      <FieldInput className="form-input" aria-label={t.editor.valueOf(label)} type={visibility[key] === "visible" ? "text" : "password"}
+        autoComplete="new-password" spellCheck={false} required disabled={busy || isGenerating}
+        value={secret.value} onChange={(event) => changeExtraSecret(index, { value: event.target.value })}
+        wrap={(input) => <span className="password-input-wrap">{input}{secretToggle(key, label)}</span>} />
       <span className="field-actions">
         <button className="icon-btn" type="button" aria-label={t.editor.remove(label)} data-tooltip={t.editor.remove(label)} disabled={busy || isGenerating}
           onClick={() => changeExtraSecrets((secrets) => secrets.filter((_secret, position) => position !== index))}><CloseIcon /></button>
@@ -259,13 +246,11 @@ export function EntryEditor({ entry, isEditing, busy, isSaving, isGenerating, on
   }
   function secretInput(key: DraftSecret, label: string, required = false) {
     const id = `${fieldId}-${key}`;
-    return <div className="editor-field"><label className="form-label" htmlFor={id}>{label}{required && <span className="form-required" aria-hidden="true">{t.common.required}</span>}</label>
-      <div className="password-input-wrap">
-        <input id={id} className="form-input" type={visibility[key] === "visible" ? "text" : "password"}
-          autoComplete="new-password" spellCheck={false} required={required} disabled={busy || isGenerating}
-          value={draft[key]} onChange={(event) => change(key, event.target.value)} />
-        {secretToggle(key, label)}
-      </div>
+    return <div className="editor-field" key={key}><label className="form-label" htmlFor={id}>{label}{required && <span className="form-required" aria-hidden="true">{t.common.required}</span>}</label>
+      <FieldInput id={id} className="form-input" type={visibility[key] === "visible" ? "text" : "password"}
+        autoComplete="new-password" spellCheck={false} required={required} disabled={busy || isGenerating}
+        value={draft[key]} onChange={(event) => change(key, event.target.value)}
+        wrap={(input) => <span className="password-input-wrap">{input}{secretToggle(key, label)}</span>} />
       <span className="field-actions">
         {key === "password" ? <button className="btn btn--small" type="button" disabled={busy || isGenerating} onClick={() => void generate()}>{isGenerating ? t.editor.generating : t.editor.generate}</button>
           : copyButton(draft[key], label)}

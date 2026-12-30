@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { RecoveryKeyState } from "@password-manager/shared/types";
 import { recoverVault } from "../lib/api";
 import { errorText, t } from "../lib/i18n";
+import { PasswordInput } from "./FieldInput";
+import { WarningIcon } from "./Icons";
 import { RecoveryKeyField } from "./RecoveryKeyField";
 
 type RecoveryFormProps = {
@@ -48,12 +50,12 @@ export function RecoveryForm({ recoveryKey, onDirtyChange, onBack, onRecovered }
       <p className="lock-message lock-message--notice">{t.recoveryKey.recoverLead(recoveryKey.keyId ?? "")}</p>
       <RecoveryKeyField label={t.recoveryKey.input} value={key} invalid={isKeyError(error?.cause)} disabled={busy} onChange={(value) => { setKey(value); setError(null); }} />
       <label className="vault-tool-field">{t.recoveryKey.newMaster}
-        <input className="field-input" name="new-master" type="password" placeholder={t.common.twelveOrMore}
+        <PasswordInput className="field-input" name="new-master" label={t.recoveryKey.newMaster} placeholder={t.common.twelveOrMore}
           minLength={12} maxLength={1048576} required disabled={busy} autoComplete="new-password" value={next} onChange={(event) => { setNext(event.target.value); setError(null); }} /></label>
       <label className="vault-tool-field">{t.recoveryKey.newMasterAgain}
-        <input className="field-input" name="new-master-again" type="password"
+        <PasswordInput className="field-input" name="new-master-again" label={t.recoveryKey.newMasterAgain} invalid={(error?.cause as { code?: unknown } | null | undefined)?.code === "newMasterPasswordMismatch"}
           minLength={12} maxLength={1048576} required disabled={busy} autoComplete="new-password" value={again} onChange={(event) => { setAgain(event.target.value); setError(null); }} /></label>
-      {error ? <p className="lock-message lock-message--error" role="alert">{errorText(error.cause, t.recoveryKey.failed)}</p> : null}
+      {error ? <p className="lock-message lock-message--error" role="alert"><WarningIcon /><span>{errorText(error.cause, t.recoveryKey.failed)}</span></p> : null}
       <button className="btn btn--primary btn--large btn--block" type="submit" disabled={busy}>{busy ? t.recoveryKey.recovering : t.recoveryKey.recover}</button>
       <button className="lock-forgot" type="button" disabled={busy} onClick={onBack}>{t.recoveryKey.back}</button>
     </form>

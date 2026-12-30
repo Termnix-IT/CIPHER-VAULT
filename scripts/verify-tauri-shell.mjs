@@ -221,6 +221,13 @@ try {
 
   await submitPassword(page, "synthetic-wrong-password", false);
   await until("the refusal", () => screenHas(page, "マスターパスワードが正しくありません"));
+  // The field is marked, and the eye shows what was typed only on its second press, until it changes.
+  const typed = () => page.evaluate(`(() => { const input = document.querySelector('.cipher-form input[name="master"]'); return [input.type, input.getAttribute("aria-invalid")]; })()`);
+  result.lockEye = [await typed()];
+  for (let press = 0; press < 2; press += 1) { await click(page, ".cipher-form .password-visibility-btn"); await sleep(100); result.lockEye.push((await typed())[0]); }
+  await type(page, '.cipher-form input[name="master"]', "x");
+  await until("the password hidden again and the refusal gone", async () => (await typed()).join() === "password," && !await screenHas(page, "マスターパスワードが正しくありません"));
+  assert.deepEqual(result.lockEye, [["password", "true"], "password", "text"]);
   result.wrongPassword = "マスターパスワードが正しくありません";
   await submitPassword(page, PASSWORD, false);
   await until("the unlocked list", async () => !(await lockScreenShown(page)) && (await screenHas(page, "画面で追加")));
@@ -354,7 +361,7 @@ try {
   await until("the selected entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "画面で追加"`));
   await click(page, ".inspector-icon");
   await until("the icon editor", () => page.evaluate(`!!document.querySelector(".icon-picker")`));
-  await page.evaluate(`[...document.querySelectorAll('.icon-picker [role="tab"]')].find((node) => node.textContent === "SVG").click()`);
+  await page.evaluate(`[...document.querySelectorAll('.icon-picker [role="tab"]')].find((node) => node.textContent === "記号").click()`);
   await until("the symbols", () => page.evaluate(`!!document.querySelector('.icon-picker-symbol[aria-label="銀行"]')`));
   await click(page, '.icon-picker-symbol[aria-label="銀行"]');
   await page.evaluate(`[...document.querySelectorAll(".icon-picker-actions button")].find((node) => node.textContent === "保存").click()`);
@@ -371,6 +378,24 @@ try {
     unknownEntry: await settle(page, `window.passwordManager.setEntryIcon("missing", { kind: "letter", color: "red" }, ${JSON.stringify(iconSession)})`)
   };
   assert.deepEqual(result.entryIconRefusals, { svgImage: { error: "iconInvalid" }, unknownEntry: { error: "entryNotFound" } });
+
+  // An icon saved while the item is being edited leaves what was typed in the form.
+  await click(page, '.inspector-actions button[aria-label="編集"]');
+  await until("the form", () => page.evaluate(`!!(${field("サービス")})`));
+  await fill(page, "サービス", "書きかけの名前");
+  await click(page, ".inspector-icon");
+  await until("the icon editor", () => page.evaluate(`!!document.querySelector(".icon-picker")`));
+  await page.evaluate(`document.querySelector('.icon-picker-color:not([aria-checked="true"])').click()`);
+  await until("the changed icon", () => page.evaluate(`!document.querySelector(".icon-picker-actions .btn--primary").disabled`));
+  await click(page, ".icon-picker-actions .btn--primary");
+  await until("the icon editor closed", () => page.evaluate(`!document.querySelector(".icon-picker")`));
+  await sleep(300);
+  result.draftAfterIcon = await page.evaluate(`(${field("サービス")})?.value ?? null`);
+  assert.equal(result.draftAfterIcon, "書きかけの名前");
+  await page.evaluate(`[...document.querySelectorAll(".editor-actions button")].find((node) => node.textContent.trim() === "キャンセル").click()`);
+  await until("the question", () => page.evaluate(`!!document.querySelector(".confirm-dialog[open]")`));
+  await click(page, ".confirm-dialog[open] .btn--danger");
+  await until("the details again", () => page.evaluate(`!document.querySelector(".editor-save-btn")`));
 
   // ---- The list pane folds to one column of icons from the title bar and remembers it.
   await click(page, '.app-menu-bar button[aria-label="一覧をアイコンだけにする"]');
@@ -550,9 +575,34 @@ try {
   await press(page, "KeyB", "b", 66, CTRL);
   await until("the refusal notice", () => screenHas(page, "編集を終えてから使えます"));
   assert.equal(events.slice(usableMark).some((event) => event.startsWith("clipboard-")), false);
+  assert.equal(await page.evaluate(`!!document.querySelector(".toast--info")`), true, "what was not done carries no check");
+  // An empty form says what is missing under the field and goes there, without the browser's balloon.
+  await click(page, ".editor-save-btn");
+  result.fieldErrors = await page.evaluate(`({ count: document.querySelectorAll(".editor-field > .field-error").length, first: document.querySelector(".field-error")?.innerText.trim(),
+    marked: document.querySelectorAll('.editor-field input[aria-invalid="true"]').length, focused: document.activeElement === ${field("サービス")} })`);
+  assert.deepEqual(result.fieldErrors, { count: 3, first: "入力してください", marked: 3, focused: true });
+  await fill(page, "サービス", "a");
+  await until("the message gone", () => page.evaluate(`document.querySelectorAll(".field-error").length === 2`));
+  await fill(page, "サービス", "");
   await page.evaluate(`[...document.querySelectorAll(".editor-actions button")].find((node) => node.textContent.trim() === "キャンセル").click()`);
   await press(page, "KeyF", "f", 70, CTRL);
   await until("the search focus", () => page.evaluate(`document.activeElement?.classList.contains("search-input")`));
+  // The narrowest list still leaves room to type, and the number found is in the line under the filters.
+  await page.evaluate(`document.querySelector(".pane-resizer").dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }))`);
+  await type(page, ".sidebar-head .search-input", "画面");
+  await until("the number found", () => page.evaluate(`document.querySelector(".list-count")?.textContent === "1 / 2件"`));
+  await sleep(300);
+  result.narrowSearch = await page.evaluate(`Math.round(document.querySelector(".sidebar-head .search-input").getBoundingClientRect().width)`);
+  assert.ok(result.narrowSearch >= 60, `the search input is ${result.narrowSearch}px wide`);
+  await click(page, '.sidebar-head .search-box button');
+  await page.evaluate(`document.querySelector(".pane-resizer").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`);
+  // An error left from one action goes when the next one succeeds.
+  await click(page, row);
+  await until("the item without a URL", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "画面で追加" && !!document.querySelector('.entry-view-field button[aria-label="パスワードをコピー"]')`));
+  await press(page, "KeyU", "u", 85, CTRL);
+  await until("the error", () => page.evaluate(`!!document.querySelector(".toast--error")`));
+  await press(page, "KeyB", "b", 66, CTRL);
+  await until("the copy in its place", async () => await screenHas(page, "画面で追加のログインIDをコピーしました") && !await page.evaluate(`!!document.querySelector(".toast--error")`));
   await click(page, urlRow);
   // Its title is there before the click, so the values below it are waited for too: they come back after a load.
   await until("the selected entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "URLあり"
@@ -622,10 +672,14 @@ try {
   // A copy would reach the desktop a little later. Only a write counts: an earlier copy may expire now.
   await sleep(500);
   result.compactList = await page.evaluate(`[...document.querySelectorAll(".compact-list [role=group]")].map((node) => node.getAttribute("aria-label") + ":" + node.querySelectorAll(".entry-row").length)`);
-  assert.deepEqual(result.compactList, ["お気に入り:1", "そのほか:1"]);
+  assert.deepEqual(result.compactList, ["お気に入り:1", "最近使用:1"]);
   assert.equal(events.slice(usableMark).includes("clipboard-write"), false);
   await type(page, ".compact-head .search-input", "画面");
   await until("the search", () => page.evaluate(`document.querySelectorAll(".compact-list .entry-row").length === 1`));
+  await type(page, ".compact-head .search-input", "見つからない名前");
+  await until("the empty search explained", () => page.evaluate(`document.querySelector(".compact-list")?.innerText.trim().startsWith("一致する項目はありません")`));
+  await click(page, ".compact-list .list-empty button");
+  await until("the whole list again", () => page.evaluate(`document.querySelectorAll(".compact-list .entry-row").length === 2`));
   await click(page, ".compact-pin");
   await until("the topmost report", () => events.includes("always-on-top true"));
   await untilTopmost("True");
@@ -1031,8 +1085,9 @@ try {
     document.querySelector(".sidebar-add").click();
     await new Promise((resolve) => setTimeout(resolve, 300));
     const input = document.querySelector(".editor-field input");
-    input.form?.reportValidity?.();
-    const message = [...document.querySelectorAll(".editor-field input")].map((node) => node.validationMessage).find(Boolean) ?? "";
+    input.form.reportValidity();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const message = document.querySelector(".field-error")?.innerText.trim() ?? "";
     document.querySelector(".editor-actions button:not(.editor-save-btn)").click();
     return message;
   })()`);
@@ -1151,6 +1206,11 @@ try {
   await click(page, ".entry-view-field .password-visibility-btn");
   await until("the hidden password", async () => !await screenHas(page, "synthetic-drag-password"));
   assert.deepEqual(result.textDrag, ["allowed", "refused"]);
+  // Going to the tray hides it too, so that it is not on the screen on the way back.
+  for (let press = 0; press < 2; press += 1) await click(page, ".entry-view-field .password-visibility-btn");
+  await until("the password shown again", () => screenHas(page, "synthetic-drag-password"));
+  await page.evaluate(`window.dispatchEvent(new Event("cipher-vault-concealed"))`);
+  await until("the password hidden for the tray", async () => !await screenHas(page, "synthetic-drag-password"));
   await sleep(500);
   await screenshot(page, screenshotDirectory, "tauri-shell-drag-handle");
   await page.evaluate(`window.passwordManager.lockVault(${JSON.stringify(dragSession)})`);

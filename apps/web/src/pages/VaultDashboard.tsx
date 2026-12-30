@@ -12,7 +12,7 @@ import { BackIcon, ChevronIcon, CloseIcon, EntriesIcon, FolderPlusIcon, PencilIc
 import { formatDate, t, type LiveText } from "../lib/i18n";
 import { type SortOrder, entrySubtitle, entryType, entryTypeLabel, matchesSearch, normalizeSearch, sortFor } from "../lib/entry-list";
 
-export type CopyNotice = { id: number; text: LiveText; clearsInMs: number | null };
+export type CopyNotice = { id: number; text: LiveText; clearsInMs: number | null; tone: "done" | "info" };
 
 type VaultDashboardProps = {
   hasUnsavedChanges: boolean;
@@ -93,8 +93,10 @@ export function VaultDashboard(props: VaultDashboardProps) {
   // A filter for a type that no longer exists falls back to all items instead of showing an empty list.
   const activeType = presentTypes.length > 1 && presentTypes.includes(typeFilter as VaultEntryType) ? typeFilter : "all";
   const favoriteCount = useMemo(() => entries.filter((entry) => entry.favorite).length, [entries]);
-  const filtered = useMemo(() => entries.filter((entry) => (activeType === "all" || entryType(entry) === activeType)
-    && (!favoritesOnly || entry.favorite) && matchesSearch(entry, search)).sort(sortFor(sortOrder)), [entries, search, activeType, sortOrder, favoritesOnly]);
+  // What the filters leave is what the search goes through.
+  const searchable = useMemo(() => entries.filter((entry) => (activeType === "all" || entryType(entry) === activeType)
+    && (!favoritesOnly || entry.favorite)), [entries, activeType, favoritesOnly]);
+  const filtered = useMemo(() => searchable.filter((entry) => matchesSearch(entry, search)).sort(sortFor(sortOrder)), [searchable, search, sortOrder]);
   const groups = useMemo(() => {
     const result = new Map<string, VaultEntrySummary[]>();
     for (const entry of filtered) {
@@ -373,7 +375,6 @@ export function VaultDashboard(props: VaultDashboardProps) {
             <SearchIcon />
             <input className="search-input" type="search" aria-label={t.common.search} placeholder={t.common.search} ref={searchRef}
               value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} />
-            {search && <span className="search-count" role="status">{filtered.length} / {entries.length}</span>}
             {searchTerm && <button className="icon-btn" type="button" aria-label={t.common.clearSearch} onClick={() => setSearchTerm("")}><CloseIcon /></button>}
           </div>
           <button className="btn sidebar-add" type="button" aria-label={t.common.newItem} data-tooltip={t.common.newItem} disabled={busy || isFormOpen} onClick={openCreate}><PlusIcon /></button>
@@ -388,7 +389,8 @@ export function VaultDashboard(props: VaultDashboardProps) {
           <span className="list-meta-start">
             <button ref={favoritesToggleRef} className={`icon-btn favorites-toggle ${favoritesOnly ? "favorites-toggle--on" : ""}`} type="button" aria-pressed={favoritesOnly}
               aria-label={favoritesLabel} data-tooltip={favoritesLabel} onClick={() => changeFavoritesOnly(!favoritesOnly)}><StarIcon filled={favoritesOnly} /></button>
-            <span>{favoritesOnly ? t.list.favoriteCount(filtered.length) : t.list.count(filtered.length)}</span>
+            {/* While searching, how many of all; here rather than in the search box, which a narrow list leaves no room to type in. */}
+            <span className="list-count" role="status">{(favoritesOnly ? t.list.favoriteCount : t.list.count)(filtered.length, search ? searchable.length : null)}</span>
           </span>
           <select className="list-sort" aria-label={t.list.sort} value={sortOrder} onChange={(event) => changeSortOrder(event.target.value as SortOrder)}>
             <option value="name">{t.list.sortName}</option>

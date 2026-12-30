@@ -52,12 +52,14 @@ export function CompactView(props: CompactViewProps) {
   // The entry this view shows. It starts on the entry the normal view had open.
   const [detailId, setDetailId] = useState<string | null>(() => selectedEntry?.id ?? null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const favoritesRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const search = normalizeSearch(searchTerm);
 
   const language = currentLanguage();
   const groups = useMemo(() => {
     const matching = entries.filter((entry) => (!favoritesOnly || entry.favorite) && matchesSearch(entry, search));
+    if (!matching.length) return [];
     if (search) return [{ name: t.compact.results, items: [...matching].sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) || byLastUsed(a, b)) }];
     const favorites = matching.filter((entry) => entry.favorite).sort(byName);
     if (favoritesOnly) return [{ name: t.common.favorite, items: favorites }];
@@ -130,7 +132,7 @@ export function CompactView(props: CompactViewProps) {
           }} />
         {searchTerm && <button className="icon-btn" type="button" aria-label={t.common.clearSearch} onClick={() => { setSearchTerm(""); searchRef.current?.focus(); }}><CloseIcon /></button>}
       </div>
-      <button className={`icon-btn favorites-toggle ${favoritesOnly ? "favorites-toggle--on" : ""}`} type="button" aria-pressed={favoritesOnly}
+      <button ref={favoritesRef} className={`icon-btn favorites-toggle ${favoritesOnly ? "favorites-toggle--on" : ""}`} type="button" aria-pressed={favoritesOnly}
         aria-label={favoritesLabel} data-tooltip={favoritesLabel} onClick={() => { setFavoritesOnly(!favoritesOnly); setDetailId(null); }}><StarIcon filled={favoritesOnly} /></button>
       <button className={`icon-btn compact-pin ${props.isAlwaysOnTop ? "compact-pin--on" : ""}`} type="button" aria-pressed={props.isAlwaysOnTop}
         aria-label={pinLabel} data-tooltip={pinLabel} onClick={() => props.onAlwaysOnTopChange(!props.isAlwaysOnTop)}><PinIcon pinned={props.isAlwaysOnTop} /></button>
@@ -155,8 +157,11 @@ export function CompactView(props: CompactViewProps) {
           onDragPassword={props.onDragPassword && (() => props.onDragPassword!(selectedEntry.id))} onDragTooSoon={props.onDragTooSoon} />}
     </section> : <div className="entry-list compact-list" ref={listRef} onKeyDown={moveFocus}>
       {props.isLoading && <p className="empty-state-text" role="status">{t.common.loading}</p>}
-      {!props.isLoading && groups.length === 0 && <p className="empty-state-text">
-        {search ? t.common.notFound : favoritesOnly ? t.compact.noFavorite : t.compact.empty}</p>}
+      {!props.isLoading && groups.length === 0 && <div className="list-empty" role="status">
+        <p>{search ? t.list.noMatch : favoritesOnly ? t.compact.noFavorite : t.compact.empty}</p>
+        {search ? <button className="btn btn--small" type="button" onClick={() => { setSearchTerm(""); searchRef.current?.focus(); }}>{t.common.clearSearch}</button>
+          : favoritesOnly && <button className="btn btn--small" type="button" onClick={() => { setFavoritesOnly(false); favoritesRef.current?.focus(); }}>{t.common.showAll}</button>}
+      </div>}
       {!props.isLoading && groups.map((group) => <div key={group.name} role="group" aria-label={group.name}>
         <p className="list-section" aria-hidden="true">{group.name}</p>
         {group.items.map((entry) => <button key={entry.id} type="button" data-entry-id={entry.id} disabled={props.busy}

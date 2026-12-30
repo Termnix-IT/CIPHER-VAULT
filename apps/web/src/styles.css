@@ -25,18 +25,25 @@
   --surface: #181b1e;
   --raised: #1e2226;
   --hover: #23282d;
-  --selected: #2b3239;
-  --selected-badge: #4a525b;
+  --selected: #343d46;
+  --selected-badge: #535d67;
+  /* A pressed filter, a step above the chosen row. */
+  --pressed: #3b4650;
   /* Lines: strong edges the panes and dialogs, the plain border closes heads and sections, subtle divides rows. */
   --border-subtle: #23272c;
   --border: #2b3036;
   --border-strong: #363c43;
+  /* The edge of anything typed into or chosen from: 3:1 on every surface, since it alone says where to type. */
+  --control-border: #626d78;
+  --control-border-hover: #7d8994;
   /* Text by role: strong for headings and names, the plain text for the values themselves, dim for
      field names and supporting text, faint for dates and other metadata (still 4.5:1 on the panes). */
   --text-strong: #f2f4f6;
   --text: #dde1e5;
   --text-dim: #9aa2aa;
   --text-faint: #7b848c;
+  /* Placeholders and the keys in the menus: as quiet as faint, but still 4.5:1 on the raised surface. */
+  --text-hint: #89949f;
   --accent: #6bb3ad;
   --accent-hover: #80c2bc;
   --accent-soft: rgba(107, 179, 173, 0.12);
@@ -98,6 +105,8 @@ html { scrollbar-color: var(--border-strong) transparent; }
 .sidebar-add svg, .sidebar-group-add svg { width: 18px; height: 18px; }
 .btn--primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 500; }
 .btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+/* Nothing to do yet reads as a resting button, not a faded call to action. */
+.btn--primary:disabled { opacity: 1; border-color: var(--border); background: var(--raised); color: var(--text-faint); box-shadow: none; }
 .btn--danger { background: var(--danger); border-color: var(--danger); color: #1a0d0f; font-weight: 500; }
 .btn--danger:hover:not(:disabled) { background: #ec8a91; border-color: #ec8a91; }
 /* Deleting is offered but never the loudest control: it takes the danger color only under the pointer or focus. */
@@ -113,7 +122,8 @@ html { scrollbar-color: var(--border-strong) transparent; }
 }
 .text-btn:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
 .text-btn:disabled { opacity: .45; }
-.text-btn--danger { color: var(--text-dim); }
+.text-btn--quiet, .text-btn--danger { color: var(--text-dim); }
+.text-btn--quiet:hover:not(:disabled) { color: var(--text); }
 .text-btn--danger:hover:not(:disabled), .text-btn--danger:focus-visible { color: var(--danger); }
 .text-btn--danger:focus-visible { outline-color: var(--danger); }
 /* The same bin as the detail heading's delete. */
@@ -129,16 +139,26 @@ html { scrollbar-color: var(--border-strong) transparent; }
 .icon-btn svg { width: 18px; height: 18px; }
 .field-input, .form-input, .form-textarea {
   width: 100%; min-width: 0; height: 32px; padding: 0 10px;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised);
+  border: 1px solid var(--control-border); border-radius: var(--radius); background: var(--raised);
   color: var(--text); font-size: 14px; transition: border-color 120ms ease;
 }
+.form-input--mono { font-family: var(--font-mono); }
 .form-textarea { height: auto; min-height: 88px; padding: 8px 12px; resize: vertical; line-height: 1.6; }
-.field-input:hover, .form-input:hover, .form-textarea:hover { border-color: var(--border-strong); }
+.field-input:hover, .form-input:hover, .form-textarea:hover { border-color: var(--control-border-hover); }
 .field-input:focus, .form-input:focus, .form-textarea:focus { outline: none; border-color: var(--accent); }
-.field-input::placeholder, .form-input::placeholder, .form-textarea::placeholder { color: var(--text-faint); }
+.field-input::placeholder, .form-input::placeholder, .form-textarea::placeholder { color: var(--text-hint); }
 .field-input:disabled, .form-input:disabled { opacity: .6; }
 input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); flex-shrink: 0; }
 .form-error { color: var(--danger); font-size: 13px; }
+/* A field's own problem (FieldInput.tsx): red around it and said under it, so it never covers the next field. */
+.field-error { display: flex; gap: 6px; color: var(--danger); font: 400 12px/1.5 var(--font-ui); word-break: auto-phrase; }
+.field-error svg { width: 14px; height: 14px; margin-top: 2px; flex-shrink: 0; }
+/* Red wins over the pointer and the focus, which shows as a ring around it instead: with several problems
+   at once, the one being corrected must stand out. */
+:is(input, textarea)[aria-invalid="true"] { border-color: var(--danger) !important; }
+:is(input, textarea)[aria-invalid="true"]:focus { box-shadow: 0 0 0 1px var(--danger) !important; outline: 2px solid var(--accent) !important; outline-offset: 2px; }
+/* The app has its own eye, which takes two presses. */
+input::-ms-reveal, input::-ms-clear { display: none; }
 
 .segmented { display: inline-flex; height: 32px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .segmented button {
@@ -241,7 +261,9 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .cipher-form .field-input { height: 44px; }
 .cipher-form .btn { margin-top: 4px; }
 .lock-message { font-size: 13px; text-align: left; word-break: auto-phrase; }
-.lock-message--error { color: var(--danger); }
+.lock-message--error { display: flex; gap: 8px; color: var(--danger); }
+.lock-message--error svg { flex-shrink: 0; width: 16px; height: 16px; margin-top: 2px; }
+.cipher-form > .field-error { margin-top: -6px; }
 .lock-message--notice { color: var(--text-dim); }
 .lock-hello { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .lock-hello svg { width: 18px; height: 18px; }
@@ -292,16 +314,19 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .sidebar-head { height: 48px; padding: 0 12px; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .search-box {
   flex: 1; min-width: 0; height: 32px; padding: 0 2px 0 10px; display: flex; align-items: center; gap: 8px;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised); color: var(--text-dim);
+  border: 1px solid var(--control-border); border-radius: var(--radius); background: var(--raised); color: var(--text-dim);
 }
+.search-box:hover { border-color: var(--control-border-hover); }
 .search-box:focus-within { border-color: var(--accent); }
 .search-box > svg { width: 16px; height: 16px; flex-shrink: 0; }
 .search-input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: 13px; }
-.search-input::placeholder { color: var(--text-faint); }
+.search-input::placeholder { color: var(--text-hint); }
 .search-input::-webkit-search-cancel-button { display: none; }
-.search-count { flex-shrink: 0; font: 12px var(--font-mono); color: var(--text-dim); }
 .search-box .icon-btn { width: 28px; height: 28px; }
 .search-box .icon-btn svg { width: 14px; height: 14px; }
+/* A narrow list gives what is typed the room of the magnifier. */
+.sidebar-head { container-type: inline-size; }
+@container (max-width: 260px) { .search-box:has(.search-input:not(:placeholder-shown)) > svg { display: none; } }
 .sidebar-add, .sidebar-group-add { width: 32px; height: 32px; padding: 0; flex-shrink: 0; }
 
 .sidebar-controls { flex-shrink: 0; border-bottom: 1px solid var(--border); }
@@ -311,7 +336,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   background: transparent; color: var(--text-dim); font-size: 11px; white-space: nowrap;
 }
 .list-filter button:hover { color: var(--text); background: var(--hover); }
-.list-filter button[aria-pressed="true"] { background: var(--selected); border-color: var(--border-strong); color: var(--text-strong); }
+.list-filter button[aria-pressed="true"] { background: var(--pressed); border-color: var(--control-border); color: var(--text-strong); font-weight: 600; }
 .list-meta { height: 28px; padding: 0 8px 0 12px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; color: var(--text-dim); font-size: 11px; }
 .list-sort { height: 24px; padding: 0 4px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-dim); font-size: 11px; cursor: pointer; }
 .list-sort:hover { color: var(--text); background: var(--raised); }
@@ -338,7 +363,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .entry-row:focus-visible { outline-offset: -2px; }
 .entry-row--active, .entry-row--active:hover:not(:disabled) { background: var(--selected); }
 .entry-row--menu:not(.entry-row--active) { background: var(--hover); }
-.entry-row--active .entry-name { font-weight: 500; }
+.entry-row--active .entry-name { font-weight: 600; }
 .entry-row--active .entry-login { color: var(--text); }
 .entry-badge {
   width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
@@ -415,6 +440,10 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   display: grid; grid-template-columns: var(--field-label) minmax(0, 1fr) var(--field-actions); align-items: center;
   min-height: 44px; border-bottom: 1px solid var(--border-subtle);
 }
+/* The first row keeps the height it has alone, so a message under the input does not move it. */
+.editor-field { grid-template-rows: minmax(43px, auto); }
+.editor-field > .field-error { grid-column: 2; grid-row: 2; padding-bottom: 8px; }
+.editor-extra-secret > input + .field-error { grid-column: 1; padding-right: 8px; }
 .editor-field .form-label, .entry-view-field dt { font-size: 12px; color: var(--text-dim); }
 .editor-field:focus-within .form-label { color: var(--accent); }
 /* While editing, the inputs draw their own edges; the rows keep their height but drop the lines between them. */
@@ -427,7 +456,9 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .field-actions .icon-btn:focus-visible { outline-offset: -2px; }
 /* The column is 72px wide, which is just enough for "Generate" with less padding. */
 .field-actions .btn--small { min-width: 52px; padding: 0 6px; }
-.entry-view-field dd { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--text); }
+.entry-view-field dt { padding-right: 8px; }
+/* The space above and below keeps a value of several lines off the lines between the rows. */
+.entry-view-field dd { min-width: 0; padding-block: 8px; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--text); }
 /* Group, tags and notes: set apart by space and kept a step quieter than the values used to sign in. */
 .entry-view-meta { margin-top: 16px; }
 .entry-view-meta .entry-view-field { min-height: 40px; }
@@ -435,10 +466,10 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .entry-view-meta .entry-view-field dd { font-weight: 400; color: var(--text-dim); }
 .editor-meta { margin-top: 12px; }
 .entry-view-field dd.entry-view-plain { font-family: var(--font-ui); }
-.entry-view-tags { display: flex; flex-wrap: wrap; gap: 8px; padding-block: 12px; }
+.entry-view-field dd.entry-view-tags { display: flex; flex-wrap: wrap; gap: 8px; padding-block: 12px; }
 .tag-chip { padding: 2px 8px; border-radius: 4px; background: var(--raised); color: var(--text-dim); font: 12px var(--font-ui); }
 .entry-view-notes, .editor-notes { align-items: start; padding-block: 12px; border-bottom: 0; }
-.entry-view-notes dd { white-space: pre-wrap; font-family: var(--font-ui); }
+.entry-view-notes dd { padding-block: 0; white-space: pre-wrap; font-family: var(--font-ui); }
 .editor-notes .form-label { padding-top: 6px; }
 .editor-more { height: 44px; display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; }
 .editor-more .text-btn { color: var(--text-dim); }
@@ -447,16 +478,24 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 /* Financial labels are longer than the other kinds; extra-secret names keep their values on the same line. */
 .entry-editor--financial .editor-field, .entry-editor--financial .entry-view-field { --field-label: 136px; }
 .entry-editor--financial .editor-more { grid-template-columns: 136px minmax(0, 1fr); }
-.entry-editor--financial .entry-view-field dt { padding-right: 8px; }
+/* "セキュリティコード" on one line. */
+.entry-editor--creditCard .editor-field, .entry-editor--creditCard .entry-view-field { --field-label: 124px; }
+.entry-editor--creditCard .editor-more { grid-template-columns: 124px minmax(0, 1fr); }
 .editor-extra-secret > input { width: calc(100% - 8px); }
 .secret-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
 .summary-value--password { letter-spacing: .14em; }
-.password-input-wrap { position: relative; min-width: 0; }
-.password-input-wrap .form-input { padding-right: 40px; font-family: var(--font-mono); }
-.password-input-wrap .password-visibility-btn { position: absolute; top: 2px; right: 2px; width: 28px; height: 28px; }
+/* The eye sits inside the input's right end, whatever the input's height. */
+.password-input-wrap { position: relative; display: block; min-width: 0; }
+.password-input-wrap .form-input, .password-input-wrap > input[type="text"] { font-family: var(--font-mono); }
+.password-input-wrap > input:is(.form-input, .field-input) { padding-right: 40px; }
+.password-input-wrap .password-visibility-wrap { position: absolute; top: calc(50% - 14px); right: 3px; }
+.password-input-wrap .password-visibility-btn { width: 28px; height: 28px; }
+.password-visibility-wrap { position: relative; display: inline-flex; }
 .password-visibility-btn[aria-pressed="true"] { color: var(--accent); }
-.password-visibility-hint { position: absolute; top: calc(100% + 2px); right: 0; color: var(--accent); font-size: 12px; white-space: nowrap; pointer-events: none; }
-.secret-value .password-visibility-wrap { position: relative; }
+/* Pressed once: the button stays lit until the second press, and the note beside it says what that does. */
+.password-visibility-btn--armed, .password-visibility-btn--armed:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.password-visibility-hint { position: absolute; z-index: 3; top: 50%; right: calc(100% + 4px); transform: translateY(-50%); color: var(--text); font: 400 12px/1.5 var(--font-ui); white-space: nowrap; pointer-events: none; }
+.password-visibility-hint:not(:empty) { padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--raised); }
 .copy-btn--copied { color: var(--success); }
 /*
  * A value that can be dragged. Held still, it shrinks a little until it is ready (EntryEditor's
@@ -563,7 +602,8 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .toast-icon { width: 16px; height: 16px; flex-shrink: 0; }
 .toast-icon svg { display: block; width: 16px; height: 16px; }
 .toast--error { border-color: rgba(229, 117, 125, .5); color: var(--danger); }
-.toast--notice .toast-icon { color: var(--success); }
+.toast--done .toast-icon { color: var(--success); }
+.toast--info .toast-icon { color: var(--text-dim); }
 /* The copy notice stays for the whole clear-out delay, so it must never block the fields under it. */
 .toast--copy { display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .copy-ring { width: 16px; height: 16px; flex-shrink: 0; transform: rotate(-90deg); fill: none; stroke-width: 2; }
@@ -622,8 +662,6 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 @media (prefers-reduced-motion: reduce) { .vault-tool-heading, .dialog-footer { border-color: var(--border-subtle); } }
 .dialog-footer .btn { height: 32px; padding: 0 16px; font-size: 13px; }
 .dialog-footer .btn--primary, .dialog-footer .btn--danger { min-width: 88px; }
-/* Nothing to do yet reads as a resting button, not a faded call to action. */
-.dialog-footer .btn--primary:disabled { opacity: 1; border-color: var(--border); background: var(--raised); color: var(--text-faint); box-shadow: none; }
 .dialog-footer--split { justify-content: space-between; gap: 24px; }
 .dialog-footer-meta { min-width: 0; font-size: 12px; line-height: 1.55; color: var(--text-dim); word-break: auto-phrase; }
 /* A two-sentence note breaks between its sentences rather than inside one. */
@@ -636,12 +674,13 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .dialog-form { display: grid; gap: 20px; }
 .vault-tool-field { display: grid; gap: 8px; color: var(--text); font-size: 13px; font-weight: 500; line-height: 1.5; }
 .vault-tool-field input:not([type="checkbox"], [type="file"]) {
-  width: 100%; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  width: 100%; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--control-border); border-radius: var(--radius);
   background: var(--raised); color: var(--text); font-size: 14px; font-weight: 400; transition: border-color 120ms ease;
 }
-.vault-tool-field input:not([type="checkbox"], [type="file"]):hover:not(:disabled) { border-color: var(--border-strong); }
+.vault-tool-field input:not([type="checkbox"], [type="file"]):hover:not(:disabled) { border-color: var(--control-border-hover); }
 .vault-tool-field input:not([type="checkbox"], [type="file"]):focus { outline: none; border-color: var(--accent); }
-.vault-tool-field input::placeholder { color: var(--text-faint); }
+.vault-tool-field .password-input-wrap > input:not([type="checkbox"]) { padding-right: 40px; }
+.vault-tool-field input::placeholder { color: var(--text-hint); }
 .backup-master { padding-top: 20px; border-top: 1px solid var(--border); }
 .vault-tool-field:focus-within { color: var(--accent); }
 .vault-tool-field input:disabled { opacity: .6; }
@@ -732,7 +771,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   transition: background 120ms ease, border-color 120ms ease;
 }
 .audit-chip:hover:not(:disabled) { background: var(--hover); }
-.audit-chip[aria-pressed="true"] { background: var(--selected); border-color: var(--border-strong); color: var(--text-strong); }
+.audit-chip[aria-pressed="true"] { background: var(--pressed); border-color: var(--control-border); color: var(--text-strong); font-weight: 600; }
 .audit-chip:disabled { color: var(--text-dim); border-color: var(--border-subtle); }
 .audit-chip:disabled .audit-count { color: var(--text-faint); }
 .audit-count { font-family: var(--font-mono); color: var(--text-dim); }
@@ -767,11 +806,12 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 
 /* ---- Master password change and emptying the vault: the current password, then the new ones by purpose. */
 .maintenance-fields { display: grid; gap: 12px; }
-.maintenance-group-start { margin-top: 8px; }
+.maintenance-group-start { margin-top: 8px; padding-top: 20px; border-top: 1px solid var(--border); }
 .maintenance-fields .field-note { margin-top: -4px; }
 .maintenance-result { display: grid; gap: 8px; }
 .dialog-form + .maintenance-result { margin-top: 20px; }
-.maintenance-acknowledgement { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; cursor: pointer; }
+.maintenance-acknowledgement .field-error { order: 1; flex-basis: 100%; padding-left: 24px; }
+.maintenance-acknowledgement { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text); font-size: 13px; cursor: pointer; }
 
 /* ---- The recovery key: four lines to write down, so they are large, spaced and numbered. */
 .recovery-key { padding: 10px 20px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--raised); }
@@ -786,7 +826,6 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .recovery-key-actions .field-note { margin: 0 0 0 4px; color: var(--text); }
 .recovery-key-actions + .dialog-result { margin-top: -8px; }
 :is(.settings-recovery-key, .settings-hello) .settings-note-line:first-child { color: var(--text); }
-.recovery-key-field textarea[aria-invalid="true"] { border-color: var(--danger); }
 .dialog-form .recovery-key-lock-note { margin-top: -8px; }
 .recovery-key-result:not(:first-child) { margin-top: 20px; }
 .recovery-key-field textarea { min-height: 0; width: 100%; padding: 10px 12px; resize: none; font: 15px/1.7 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
@@ -817,12 +856,13 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 /* =============================
    FAVORITES, SHORTCUT HINTS AND SETTINGS
    ============================= */
-.app-menu-shortcut { margin-left: auto; padding-left: 24px; font: 11px var(--font-mono); color: var(--text-faint); }
+.app-menu-shortcut { margin-left: auto; padding-left: 24px; font: 11px var(--font-mono); color: var(--text-hint); }
 .app-menu-item:disabled .app-menu-shortcut { opacity: .6; }
 .favorites-toggle--on, .favorites-toggle--on:hover:not(:disabled) { color: var(--warning); }
 .favorites-toggle svg { transition: transform 120ms var(--ease); }
 .favorites-toggle:active:not(:disabled) svg { transform: scale(.86); }
 .list-meta-start { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.list-count { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-meta .favorites-toggle { width: 24px; height: 24px; margin-left: -6px; }
 .list-meta .favorites-toggle svg { width: 14px; height: 14px; }
 .entry-favorite { display: inline-flex; flex-shrink: 0; color: var(--warning); }
@@ -844,7 +884,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .settings-section > .settings-row--sub { margin-top: 8px; }
 .settings-section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
 .settings-section-head .settings-section-title { margin: 0; }
-.settings-tag { padding: 1px 6px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent); font-size: 12px; line-height: 1.6; }
+.settings-tag { padding: 1px 6px; border-radius: var(--radius); background: var(--raised); color: var(--text-dim); font-size: 12px; line-height: 1.6; }
 .settings-cards { border: 1px solid var(--border); border-radius: var(--radius); }
 .settings-card { padding: 12px 14px; }
 .settings-card + .settings-card { border-top: 1px solid var(--border-subtle); }
@@ -868,25 +908,25 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .settings-row:has(.settings-switch:disabled) .settings-row-text { opacity: .7; }
 
 .settings-select {
-  width: auto; min-width: 140px; max-width: 260px; height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius);
+  width: auto; min-width: 140px; max-width: 260px; height: 34px; padding: 0 8px; border: 1px solid var(--control-border); border-radius: var(--radius);
   background: var(--raised); color: var(--text); font-size: 13px; transition: border-color 120ms ease;
 }
 .hello-dialog .settings-select { width: 100%; max-width: none; }
-.settings-select:hover:not(:disabled) { border-color: var(--border-strong); }
+.settings-select:hover:not(:disabled) { border-color: var(--control-border-hover); }
 .settings-select:focus-visible { outline: none; border-color: var(--accent); }
 .settings-select option { background: var(--raised); color: var(--text); }
 /* A select is as wide as its longest choice. */
 .settings-shortcut { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.settings-shortcut-clear { width: 34px; height: 34px; border: 1px solid var(--border); background: var(--raised); }
+.settings-shortcut-clear { width: 34px; height: 34px; border: 1px solid var(--control-border); background: var(--raised); }
 .settings-shortcut-clear:disabled { background: transparent; }
 /* Reads like a field, but it records the next key press instead of taking text. */
 .shortcut-recorder {
   width: 224px; min-width: 0; height: 34px; padding: 0 10px; display: flex; align-items: center;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised);
+  border: 1px solid var(--control-border); border-radius: var(--radius); background: var(--raised);
   color: var(--text); font: 13px var(--font-mono); text-align: left; white-space: nowrap; overflow: hidden;
   transition: border-color 120ms ease;
 }
-.shortcut-recorder:hover:not(:disabled) { border-color: var(--border-strong); }
+.shortcut-recorder:hover:not(:disabled) { border-color: var(--control-border-hover); }
 .shortcut-recorder:focus-visible { outline: none; border-color: var(--accent); }
 .shortcut-recorder--empty { font-family: var(--font-ui); }
 .shortcut-recorder--recording { border-color: var(--accent); color: var(--accent); font-family: var(--font-ui); font-size: 12px; }
@@ -929,7 +969,7 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 .compact-detail > .empty-state-text { padding: 16px 12px; }
 .entry-editor--compact .editor-scroll { padding: 4px 12px 16px; }
 .entry-editor--compact .entry-view-field { --field-label: 84px; }
-.entry-editor--compact.entry-editor--financial .entry-view-field { --field-label: 112px; }
+.entry-editor--compact:is(.entry-editor--financial, .entry-editor--creditCard) .entry-view-field { --field-label: 124px; }
 .compact-view .toast-region { left: 12px; right: 12px; bottom: 12px; justify-items: stretch; }
 .compact-view .toast { max-width: none; }
 
@@ -946,6 +986,7 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
   --hover: #232a31;
   --selected: linear-gradient(90deg, color-mix(in srgb, var(--flow-1) 28%, transparent), color-mix(in srgb, var(--flow-2) 8%, transparent));
   --selected-badge: rgba(107, 179, 173, .32);
+  --pressed: color-mix(in srgb, var(--flow-1) 26%, var(--surface));
   --border: #262d34;
   --border-strong: #36404a;
   --text-strong: #f5f8fa;
@@ -984,7 +1025,6 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 [data-design="luminous"] .form-textarea:focus,
 [data-design="luminous"] .search-box:focus-within { box-shadow: 0 0 0 3px var(--accent-soft); }
 [data-design="luminous"] .list-filter button { border-radius: 12px; }
-[data-design="luminous"] .list-filter button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--border-strong); }
 [data-design="luminous"] .tag-chip { border-radius: 12px; }
 
 [data-design="luminous"] .cipher-dashboard { gap: 8px; padding: 8px; --dashboard-inset: 8px; --dashboard-gap: 8px; }
@@ -1001,8 +1041,6 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
     var(--surface);
 }
 [data-design="luminous"] .inspector-header { border-bottom-color: color-mix(in srgb, var(--flow-1) 14%, #2e363e); }
-[data-design="luminous"] .editor-field,
-[data-design="luminous"] .entry-view-field { border-bottom-color: var(--border-subtle); }
 [data-design="luminous"] .entry-row { width: calc(100% - 12px); margin-inline: 6px; border-radius: var(--radius); }
 [data-design="luminous"] .entry-highlight { left: 6px; right: 6px; border-radius: var(--radius); }
 
@@ -1019,7 +1057,7 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 [data-design="luminous"] .shortcut-recorder:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft); }
 [data-design="luminous"] .settings-dialog .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); }
 [data-design="luminous"] .settings-row:hover .settings-switch:checked:not(:disabled) { border-color: transparent; background: var(--accent-gradient); filter: brightness(1.08); }
-[data-design="luminous"] .dialog-footer .btn--primary:disabled { background: var(--raised); border-color: var(--border); filter: none; }
+[data-design="luminous"] .btn--primary:disabled { background: var(--raised); border-color: var(--border); box-shadow: none; filter: none; }
 [data-design="luminous"] .compact-view {
   margin: 8px; border: 1px solid var(--panel-edge); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--panel-shadow);
   background:
@@ -1046,6 +1084,13 @@ label.settings-row:has(.settings-switch:disabled) { cursor: default; }
 @media (max-width: 620px) {
   .audit-filter-group { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
   .audit-filter-label { line-height: 1.6; }
+}
+/* The compact view: a value under its name gets the width of both columns, so an ID or a URL does not lose its last letters to a second line. */
+@media (max-width: 440px) {
+  .entry-editor--compact .entry-view-field { grid-template-columns: minmax(0, 1fr) var(--field-actions); padding-block: 8px; }
+  .entry-editor--compact .entry-view-field dt { grid-area: 1 / 1; }
+  .entry-editor--compact .entry-view-field dd { grid-area: 2 / 1; padding-block: 2px; }
+  .entry-editor--compact .field-actions { grid-area: 1 / 2 / 3; }
 }
 /* The compact view shrinks to 360px, where the lock screen still has to show the whole new-password hint. */
 @media (max-width: 420px) {

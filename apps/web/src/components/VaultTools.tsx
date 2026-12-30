@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AuditIssue, SecurityAudit } from "@password-manager/shared/types";
 import { auditVault, exportBackup, restoreBackup } from "../lib/api";
+import { PasswordInput } from "./FieldInput";
 import { CheckIcon, CloseIcon, FileIcon, InfoIcon, WarningIcon } from "./Icons";
 import { showModalDialog } from "../lib/modal";
 import { AppError, errorText, formatDayTime, t } from "../lib/i18n";
@@ -192,16 +193,16 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
           <div className="backup-panel">
             {backupTab === "export" ? <>
               <p className="dialog-lead">{t.backup.exportLead}</p>
-              <form id="backup-export" className="dialog-form" onSubmit={(event) => { event.preventDefault(); void saveBackup(); }}>
+              <form key="export" id="backup-export" className="dialog-form" onSubmit={(event) => { event.preventDefault(); void saveBackup(); }}>
                 <label className="vault-tool-field">{t.backup.passphrase}
-                  <input type="password" autoComplete="new-password" minLength={12} maxLength={1024} required disabled={busy} placeholder={t.common.twelveOrMore}
+                  <PasswordInput label={t.backup.passphrase} autoComplete="new-password" minLength={12} maxLength={1024} required disabled={busy} placeholder={t.common.twelveOrMore}
                     aria-describedby="backup-passphrase-note" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} /></label>
                 <p className="field-note" id="backup-passphrase-note">{t.backup.passphraseNote}</p>
                 <label className="vault-tool-field">{t.common.again}
-                  <input type="password" autoComplete="new-password" maxLength={1024} required disabled={busy}
+                  <PasswordInput label={t.common.again} autoComplete="new-password" maxLength={1024} required disabled={busy}
                     value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
                 <label className="vault-tool-field backup-master">{t.backup.master}
-                  <input type="password" name="backup-master" autoComplete="current-password" maxLength={1048576} required disabled={busy}
+                  <PasswordInput label={t.backup.master} name="backup-master" autoComplete="current-password" maxLength={1048576} required disabled={busy}
                     value={master} onChange={(event) => setMaster(event.target.value)} /></label>
               </form>
             </> : entryCount > 0 ? <div className="dialog-notice" role="note">
@@ -209,13 +210,13 @@ export function VaultTools({ entryCount, disabled, onRefresh, onSelect, renderTr
               <p><strong>{t.backup.onlyEmpty}</strong>{t.common.sentenceGap}{t.backup.onlyEmptyNote(entryCount)}</p>
             </div> : <>
               <p className="dialog-lead">{t.backup.restoreLead}</p>
-              <form id="backup-restore" className="dialog-form" onSubmit={(event) => { event.preventDefault(); void restore(); }}>
+              <form key="restore" id="backup-restore" className="dialog-form" onSubmit={(event) => { event.preventDefault(); void restore(); }}>
                 <label className={`file-drop ${file ? "file-drop--chosen" : ""}`}>
                   <FileIcon />{file ? file.name : t.backup.choose}
                   <input ref={fileInput} type="file" accept=".cvault" disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
                 </label>
                 <label className="vault-tool-field">{t.backup.passphrase}
-                  <input type="password" autoComplete="off" maxLength={1024} required disabled={busy}
+                  <PasswordInput label={t.backup.passphrase} autoComplete="off" maxLength={1024} required disabled={busy}
                     value={restorePassphrase} onChange={(event) => setRestorePassphrase(event.target.value)} /></label>
               </form>
             </>}

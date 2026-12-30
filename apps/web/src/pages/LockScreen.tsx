@@ -1,7 +1,8 @@
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
 import type { RecoveryKeyState, WindowsHelloState } from "@password-manager/shared/types";
-import { CheckIcon, FaceScanIcon, LockIcon } from "../components/Icons";
+import { PasswordInput } from "../components/FieldInput";
+import { CheckIcon, FaceScanIcon, LockIcon, WarningIcon } from "../components/Icons";
 import { RecoveryForm } from "../components/RecoveryForm";
 import { t } from "../lib/i18n";
 
@@ -18,6 +19,8 @@ type LockScreenProps = {
   onHello: () => Promise<void>;
   isSubmitting: boolean;
   errorMessage: string;
+  /** The error is about the master password itself, so its field is marked too. */
+  passwordRefused?: boolean;
   notice?: string;
   onSubmit: (masterPassword: string) => Promise<void>;
 };
@@ -32,12 +35,15 @@ export function LockScreen({
   onHello,
   isSubmitting,
   errorMessage,
+  passwordRefused = false,
   notice = "",
   onSubmit,
 }: LockScreenProps) {
   const [masterPassword, setMasterPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [mismatch, setMismatch] = useState(false);
+  // The password was changed after the refusal, which was about the one before.
+  const [edited, setEdited] = useState(false);
   const [recovering, setRecovering] = useState(false);
   // Shown until the next attempt to unlock.
   const [recovered, setRecovered] = useState(false);
@@ -50,13 +56,13 @@ export function LockScreen({
       setMismatch(true);
       return;
     }
-    setRecovered(false);
+    setRecovered(false); setEdited(false);
     await onSubmit(masterPassword);
   }
 
   function leaveRecovery(done: boolean) { setRecovering(false); setRecovered(done); }
 
-  const message = mismatch ? t.common.mismatch : recovered ? "" : errorMessage;
+  const message = mismatch ? t.common.mismatch : recovered || (passwordRefused && edited) ? "" : errorMessage;
   const recovery = recovering && isConfigured ? recoveryKey : undefined;
 
   return (
@@ -73,33 +79,37 @@ export function LockScreen({
         {recovery ? <RecoveryForm recoveryKey={recovery} onDirtyChange={onDirtyChange} onBack={() => leaveRecovery(false)} onRecovered={() => leaveRecovery(true)} />
         : <form className="cipher-form" onSubmit={handleSubmit}>
           {recovered ? <p className="lock-recovered" role="status"><CheckIcon /><span>{t.recoveryKey.recovered}</span></p> : null}
-          <input
+          <PasswordInput
             className="field-input"
             name="master"
-            type="password"
-            aria-label={t.lock.master}
+            label={t.lock.master}
+            sending={isSubmitting}
+            invalid={passwordRefused && Boolean(message)}
             placeholder={isConfigured ? t.lock.master : t.lock.masterNew}
             value={masterPassword}
-            onChange={(e) => { setMasterPassword(e.target.value); setMismatch(false); }}
+            onChange={(e) => { setMasterPassword(e.target.value); setMismatch(false); if (!isSubmitting) setEdited(true); }}
+            required={!isConfigured}
             minLength={isConfigured ? undefined : 12}
             autoComplete={isConfigured ? "current-password" : "new-password"}
             autoFocus
           />
           {!isConfigured ? (
-            <input
+            <PasswordInput
               className="field-input"
               name="confirm"
-              type="password"
-              aria-label={t.lock.masterAgain}
+              label={t.lock.masterAgain}
+              sending={isSubmitting}
+              invalid={mismatch}
               placeholder={t.common.again}
               value={confirmPassword}
               onChange={(e) => { setConfirmPassword(e.target.value); setMismatch(false); }}
+              required
               minLength={12}
               autoComplete="new-password"
             />
           ) : null}
 
-          {message ? <p className="lock-message lock-message--error" role="alert">{message}</p>
+          {message ? <p className="lock-message lock-message--error" role="alert"><WarningIcon /><span>{message}</span></p>
             : notice && !recovered ? <p className="lock-message lock-message--notice" role="status">{notice}</p> : null}
           {isConfigured && hello && (hello.state === "invalid" || (hello.state === "on" && !hello.ready))
             ? <p className="lock-message lock-message--notice">{hello.state === "on" ? t.lock.helloLater : t.lock.helloInvalid}</p> : null}

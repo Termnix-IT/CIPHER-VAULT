@@ -123,7 +123,7 @@ export function EntryIconPicker({ name, icon, x, y, onSave, onClose }: EntryIcon
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>
     <div className="icon-picker-actions">
-      <button className="text-btn" type="button" disabled={saving || !icon} onClick={() => void save(null)}>{t.icons.reset}</button>
+      <button className="text-btn text-btn--quiet" type="button" disabled={saving || !icon} onClick={() => void save(null)}>{t.icons.reset}</button>
       <span className="editor-actions-spacer" />
       <button className="btn btn--small" type="button" disabled={saving} onClick={onClose}>{t.common.cancel}</button>
       <button className="btn btn--small btn--primary" type="button" disabled={saving || !changed || !draft} onClick={() => void save(draft)}>{saving ? t.common.saving : t.common.save}</button>

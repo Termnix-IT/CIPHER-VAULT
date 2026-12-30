@@ -51,7 +51,7 @@ export function App() {
   const [isDeletingEntry, setIsDeletingEntry] = useState(false);
   const [isLoadingEntryDetail, setIsLoadingEntryDetail] = useState(false);
   const [isGeneratingPassword, setIsGeneratingPassword] = useState(false);
-  const [errorSource, setErrorSource] = useState<{ text: LiveText } | null>(null);
+  const [errorSource, setErrorSource] = useState<{ text: LiveText; code?: unknown } | null>(null);
   const [lockNotice, setLockNotice] = useState<{ text: LiveText } | null>(null);
   const [copyNotice, setCopyNotice] = useState<CopyNotice | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
@@ -92,7 +92,7 @@ export function App() {
   useEffect(() => { if (maintenanceRequired) setMaintenanceOpened(true); }, [maintenanceRequired]);
   const errorMessage = errorSource?.text() ?? "";
   const clearError = () => setErrorSource(null);
-  const showError = (text: LiveText) => setErrorSource({ text });
+  const showError = (text: LiveText, code?: unknown) => setErrorSource({ text, code });
   const viewEpoch = useRef(0);
   const submission = useRef(0);
   const helloRequest = useRef(0);
@@ -189,17 +189,20 @@ export function App() {
     setEntries((current) => current.map((entry) => entry.id === summary.id ? summary : entry));
   }
 
-  async function refreshEntries() {
+  /** False when the list could not be read, which is then the message on the screen. */
+  async function refreshEntries(): Promise<boolean> {
     const epoch = viewEpoch.current;
-    if (!isCurrent(epoch)) return;
+    if (!isCurrent(epoch)) return false;
     setIsLoadingEntries(true);
     try {
       const response = await fetchEntries();
-      if (!isCurrent(epoch)) return;
+      if (!isCurrent(epoch)) return false;
       setEntries(response.items);
       setSelectedEntry((current) => current && response.items.some((entry) => entry.id === current.id) ? current : null);
+      return true;
     } catch (error) {
       if (isCurrent(epoch)) showError(failure(error, (m) => m.listFailed));
+      return false;
     } finally {
       if (isCurrent(epoch)) setIsLoadingEntries(false);
     }
@@ -209,11 +212,12 @@ export function App() {
     const epoch = viewEpoch.current;
     const summary = await serialWrite(() => setEntryIcon(id, icon));
     if (!isCurrent(epoch)) throw new VaultSessionChangedError();
+    // Only the list changes, and the screen takes the icon from there. A new object for the open item would
+    // start its form over and drop what was typed.
     replaceSummary(summary);
-    setSelectedEntry((current) => current?.id === id ? { ...current, icon: summary.icon } : current);
   }
 
-  // Only the list changes: the open item, and a form on it, stay as they are.
+  // Only the list changes here too: the open item, and a form on it, stay as they are.
   async function handleSetEntryFavorite(id: string, favorite: boolean) {
     const epoch = viewEpoch.current;
     clearError();
@@ -256,7 +260,7 @@ export function App() {
       if (statusRef.current?.isConfigured) await unlockVault({ masterPassword });
       else await setupVault({ masterPassword });
     } catch (error) {
-      if (request === submission.current) showError(failure(error, (m) => m.openFailed));
+      if (request === submission.current) showError(failure(error, (m) => m.openFailed), (error as { code?: unknown } | null)?.code);
     } finally {
       if (request === submission.current) setIsSubmitting(false);
     }
@@ -345,10 +349,11 @@ export function App() {
     const openId = selectedEntry && ids.includes(selectedEntry.id) ? selectedEntry.id : null;
     // The list and the open item are re-read after a failure too, because a v2 change can stop part way.
     const reload = async () => {
-      await refreshEntries();
-      if (!openId || !isCurrent(epoch)) return;
+      const listed = await refreshEntries();
+      if (!openId || !isCurrent(epoch)) return listed;
       const entry = await fetchEntry(openId);
       if (isCurrent(epoch)) setSelectedEntry(entry);
+      return listed;
     };
     setIsUpdatingEntry(true); clearError();
     // A form left open on this item would save its old group over the new one.
@@ -356,9 +361,10 @@ export function App() {
     try {
       const { updatedCount } = await serialWrite(() => setEntriesGroup({ ids, group }));
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
-      await reload();
+      const listed = await reload();
       if (!isCurrent(epoch)) throw new VaultSessionChangedError();
-      showNotice(() => group === null ? t.app.removedFromGroup : t.app.addedToGroup(group, updatedCount));
+      // A list that could not be read again is what the user has to know, so its error stays.
+      if (listed) showNotice(() => group === null ? t.app.removedFromGroup : t.app.addedToGroup(group, updatedCount), group === null || updatedCount ? "done" : "info");
     } catch (error) {
       if (isCurrent(epoch)) {
         showError(failure(error, (m) => m.groupFailed));
@@ -395,14 +401,18 @@ export function App() {
     setCopyNotice(null);
   }
 
-  function showNotice(text: LiveText) {
+  /** "info" is for what was not done, and why; only what was done carries the check. */
+  function showNotice(text: LiveText, tone: CopyNotice["tone"] = "done") {
+    // An error left from an earlier action would hide the notice.
+    clearError();
     window.clearTimeout(copyTimer.current);
-    setCopyNotice({ id: ++copyCount.current, text, clearsInMs: null });
+    setCopyNotice({ id: ++copyCount.current, text, clearsInMs: null, tone });
     copyTimer.current = window.setTimeout(() => setCopyNotice(null), 3000);
   }
 
   async function handleCopyToClipboard(value: string, label: string, entryId?: string) {
     const epoch = viewEpoch.current;
+    clearError();
     try {
       await copyText(value);
       if (!isCurrent(epoch)) return;
@@ -413,7 +423,8 @@ export function App() {
       setCopyNotice({
         id: ++copyCount.current,
         text: () => t.app.copied(label, clearsInMs ? clearsInMs / 1000 : null),
-        clearsInMs
+        clearsInMs,
+        tone: "done"
       });
       copyTimer.current = window.setTimeout(() => { if (isCurrent(epoch)) setCopyNotice(null); }, clearsInMs ?? 2000);
     } catch (error) {
@@ -495,21 +506,21 @@ export function App() {
   }
   function copySelectedLoginId() {
     const selected = selectedForAction();
-    if ("refused" in selected) { showNotice(selected.refused); return; }
+    if ("refused" in selected) { showNotice(selected.refused, "info"); return; }
     const loginId = loginIdOf(selected.entry);
-    if (!loginId) { showNotice(() => t.app.noValue(t.labels.loginId)); return; }
+    if (!loginId) { showNotice(() => t.app.noValue(t.labels.loginId), "info"); return; }
     void handleCopyToClipboard(loginId, t.app.valueOf(selected.entry.serviceName, t.labels.loginId), selected.entry.id).catch(() => undefined);
   }
   function copySelectedSecret() {
     const selected = selectedForAction();
-    if ("refused" in selected) { showNotice(selected.refused); return; }
+    if ("refused" in selected) { showNotice(selected.refused, "info"); return; }
     const secret = primarySecretOf(selected.entry);
-    if (!secret.value) { showNotice(() => t.app.noValue(secret.label)); return; }
+    if (!secret.value) { showNotice(() => t.app.noValue(secret.label), "info"); return; }
     void handleCopyToClipboard(secret.value, t.app.valueOf(selected.entry.serviceName, secret.label), selected.entry.id).catch(() => undefined);
   }
   function openSelectedUrl() {
     const selected = selectedForAction();
-    if ("refused" in selected) { showNotice(selected.refused); return; }
+    if ("refused" in selected) { showNotice(selected.refused, "info"); return; }
     void handleOpenUrl(selected.entry.id);
   }
   const selectedSummary = selectedEntry ? entries.find((entry) => entry.id === selectedEntry.id) : undefined;
@@ -622,7 +633,7 @@ export function App() {
   const openSettingsFromTray = useRef<() => void>(() => undefined);
   openSettingsFromTray.current = () => {
     if (!statusRef.current?.isUnlocked || maintenanceRequired || document.querySelector("dialog[open], .app-menu-popup, .icon-picker")) return;
-    if (hasUnsavedChanges || isCreatingEntry || isUpdatingEntry || isDeletingEntry) { showNotice(() => t.app.settingsWhileEditing); return; }
+    if (hasUnsavedChanges || isCreatingEntry || isUpdatingEntry || isDeletingEntry) { showNotice(() => t.app.settingsWhileEditing, "info"); return; }
     setSettingsOpen(true);
   };
   useEffect(() => {
@@ -673,7 +684,7 @@ export function App() {
     isFormOpen={isFormOpen}
     isEditingEntry={isEditingEntry}
     isGroupedView={isGroupedView}
-    onRefresh={refreshEntries}
+    onRefresh={async () => { await refreshEntries(); }}
     onLock={handleLockVault}
     onNewEntry={() => { void handleOpenCreateForm(); }}
     onEditEntry={() => { void handleEditEntry(); }}
@@ -736,7 +747,7 @@ export function App() {
           onDirtyChange={setHasUnsavedChanges}
           onDetailChange={setCompactDetailId}
           onDragPassword={dragPassword ? handleDragPassword : undefined}
-          onDragTooSoon={() => showNotice(() => t.editor.dragTooSoon)}
+          onDragTooSoon={() => showNotice(() => t.editor.dragTooSoon, "info")}
           searchFocusRequest={searchFocusRequest}
         />
       ) : vaultStatus.isUnlocked ? (
@@ -775,7 +786,7 @@ export function App() {
           onSetEntryFavorite={(id, favorite) => { void handleSetEntryFavorite(id, favorite); }}
           onOpenUrl={(id) => { void handleOpenUrl(id); }}
           onDragPassword={dragPassword ? handleDragPassword : undefined}
-          onDragTooSoon={() => showNotice(() => t.editor.dragTooSoon)}
+          onDragTooSoon={() => showNotice(() => t.editor.dragTooSoon, "info")}
           searchFocusRequest={searchFocusRequest}
         />
       ) : (
@@ -791,11 +802,12 @@ export function App() {
           onHello={handleHello}
           isSubmitting={isSubmitting}
           errorMessage={errorMessage}
+          passwordRefused={errorSource?.code === "wrongMasterPassword" || errorSource?.code === "masterPasswordTooShort"}
           notice={lockNotice?.text()}
           onSubmit={handleVaultSubmit}
         />
       )}
-      <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onSaved={showNotice}
+      <SettingsDialog open={settingsOpen} autoLockMinutes={vaultStatus.autoLockMinutes} onClose={() => setSettingsOpen(false)} onSaved={(message) => showNotice(message)}
         onDesktopSettings={showDesktopSettings} language={languageState} onLanguageChange={handleLanguageChange}
         recoveryKey={vaultStatus.recoveryKey} onRecoveryKey={setRecoveryKeyPurpose}
         hello={vaultStatus.windowsHello} onHello={setHelloPurpose} />

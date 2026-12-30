@@ -3,6 +3,7 @@ import { HELLO_MAX_AGE_HOURS, type HelloMaxAgeHours, type WindowsHelloState } fr
 import { disableHello, enableHello, setHelloMaxAge } from "../lib/api";
 import { errorText, t, type LiveText } from "../lib/i18n";
 import { showModalDialog } from "../lib/modal";
+import { PasswordInput } from "./FieldInput";
 import { CheckIcon, CloseIcon, WarningIcon } from "./Icons";
 
 export type WindowsHelloPurpose = "enable" | "change" | "disable";
@@ -75,7 +76,7 @@ export function WindowsHelloDialog({ purpose, hello, onClose }: { purpose: Windo
           <p className="field-note" id="hello-age-note">{t.hello.ageNote}</p>
         </>}
         <label className="vault-tool-field">{t.hello.master}
-          <input data-first type="password" name="hello-master" autoComplete="current-password" maxLength={1048576} required disabled={busy} value={master} onChange={(event) => setMaster(event.target.value)} /></label>
+          <PasswordInput data-first label={t.hello.master} name="hello-master" autoComplete="current-password" maxLength={1048576} required disabled={busy} value={master} onChange={(event) => setMaster(event.target.value)} /></label>
       </form>}
       {(done || failure) && <div className="maintenance-result recovery-key-result">
         {done && <p role="status" className="dialog-result dialog-result--done"><CheckIcon /><span>{done()}</span></p>}
