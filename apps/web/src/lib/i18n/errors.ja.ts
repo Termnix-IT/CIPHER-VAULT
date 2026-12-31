@@ -124,7 +124,7 @@ export const errors = {
   tooManyImageIcons: "画像のアイコンが多すぎます。いくつかを文字やシンボルに戻してください",
   unlockBusy: "初期設定・解除処理の完了を待ってください",
   unsupportedInputFields: "未対応の入力項目があります",
-  updateFailed: "更新処理に失敗しました。通信環境と公開済みの更新ファイルを確認して、再試行してください。",
+  updateFailed: "通信の状態を確認してから、もう一度お試しください。今のバージョンはそのまま使えます。",
   urlRefused: "開けるのは http:// か https:// で始まるWebのURLだけです",
   vaultAlreadySetUp: "保管庫はすでに設定済みです",
   vaultAuthenticationFailed: "保管庫の認証に失敗しました",

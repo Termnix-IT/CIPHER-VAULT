@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { byLastUsed, byName, byUpdated, loginIdOf, matchesSearch, primarySecretOf, sortFor } from "../apps/web/src/lib/entry-list.ts";
+import { releaseNotesBlocks } from "../apps/web/src/lib/release-notes.ts";
 import { globalShortcutOf, shortcutOf } from "../apps/web/src/lib/shortcuts.ts";
 
 const summary = (serviceName, extra = {}) => ({ id: serviceName, serviceName, loginId: `${serviceName}-id`, tags: [], updatedAt: "2026-01-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z", ...extra });
@@ -68,4 +69,13 @@ test("the call-up key needs two or more of Ctrl, Alt and Shift and is spelled as
   // The app's own Ctrl+Shift keys would stop working inside the window.
   assert.deepEqual(named("KeyC", { ctrlKey: true, shiftKey: true }), { problem: "shortcutReserved" });
   assert.deepEqual(named("KeyM", { ctrlKey: true, shiftKey: true }), { problem: "shortcutReserved" });
+});
+
+test("the release notes become lists and paragraphs, and only real bullets start an item", () => {
+  assert.deepEqual(releaseNotesBlocks("・一つ目\r\n・ 二つ目\n\n• 三つ目\n"), [{ kind: "list", items: ["一つ目", "二つ目", "三つ目"] }]);
+  assert.deepEqual(releaseNotesBlocks("前置き\n続き\n\n別の段落\n- item\n* item 2\n後書き"), [
+    { kind: "text", text: "前置き\n続き" }, { kind: "text", text: "別の段落" }, { kind: "list", items: ["item", "item 2"] }, { kind: "text", text: "後書き" }
+  ]);
+  assert.deepEqual(releaseNotesBlocks("-1 is a number\n**bold**\n・"), [{ kind: "text", text: "-1 is a number\n**bold**\n・" }]);
+  assert.deepEqual(releaseNotesBlocks(" \n"), []);
 });

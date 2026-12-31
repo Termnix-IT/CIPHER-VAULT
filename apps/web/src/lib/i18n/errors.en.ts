@@ -124,7 +124,7 @@ export const errors: Record<keyof typeof ja, ErrorText> = {
   tooManyImageIcons: "There are too many image icons. Change some back to a letter or a symbol",
   unlockBusy: "Wait until the vault has been set up or unlocked",
   unsupportedInputFields: "The input contains fields that aren't supported",
-  updateFailed: "The update failed. Check the connection and that the update is available, then try again.",
+  updateFailed: "Check your connection, then try again. You can keep using the current version.",
   urlRefused: "Only web addresses that start with http:// or https:// can be opened",
   vaultAlreadySetUp: "The vault is already set up",
   vaultAuthenticationFailed: "The vault couldn't be verified",

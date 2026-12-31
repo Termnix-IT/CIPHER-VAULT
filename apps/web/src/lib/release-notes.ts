@@ -1,3 +1,26 @@
+export type NotesBlock = { kind: "list"; items: string[] } | { kind: "text"; text: string };
+
+// The bullets the notes are written with: \u30fb is the Japanese middle dot, which needs no space after it.
+const BULLET = /^\s*(?:[\u30fb\u2022]\s*|[-*]\s+)(?=\S)/;
+
+/** Splits the notes into lists and paragraphs, so a wrapped line stays beside its bullet instead of under it. */
+export function releaseNotesBlocks(text: string): NotesBlock[] {
+  const blocks: NotesBlock[] = [];
+  let paragraphOpen = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) { paragraphOpen = false; continue; }
+    const last = blocks[blocks.length - 1];
+    if (BULLET.test(line)) {
+      const item = line.replace(BULLET, "").trimEnd();
+      if (last?.kind === "list") last.items.push(item);
+      else blocks.push({ kind: "list", items: [item] });
+      paragraphOpen = false;
+    } else if (last?.kind === "text" && paragraphOpen) last.text += `\n${line.trim()}`;
+    else { blocks.push({ kind: "text", text: line.trim() }); paragraphOpen = true; }
+  }
+  return blocks;
+}
+
 /** Convert updater HTML to text without inserting remote markup into the page. */
 export function releaseNotesToText(source: string): string {
   if (!/<(?:\/?[a-z][^>]*|!--[\s\S]*?)>/i.test(source)) return source.trim();
