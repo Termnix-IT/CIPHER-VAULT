@@ -18,29 +18,48 @@ function desktop(): PasswordManagerDesktopApi {
   return api;
 }
 
-async function readStatus() {
+async function answered(request: Promise<VaultStatus>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      desktop().fetchVaultStatus(),
+      request,
       new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new AppError("statusUnavailable")), 5000); })
     ]);
   } finally { clearTimeout(timer); }
 }
 
+async function readStatus() { return answered(desktop().fetchVaultStatus()); }
+
+let settling: Promise<unknown> | null = null;
+/**
+ * Locks the desktop too when only this view is locked. Otherwise the key stays in memory behind the lock
+ * screen, and Windows Hello is refused because the vault is still open. An unlock waits for it and is given up when
+ * it fails, because another lock may have come in between.
+ */
+export async function settleDesktopLock(): Promise<void> {
+  const id = session.sessionToLock;
+  if (!settling && id) {
+    settling = session.change(() => answered(desktop().lockVault(id))).finally(() => { settling = null; });
+  }
+  await settling;
+}
+
+/** Tried again after every poll until the desktop has locked. */
+function settleInBackground() { settleDesktopLock().catch(() => undefined); }
+
 export function fetchVaultStatus() { return session.readStatus(readStatus); }
 
-/** Shows the lock screen without asking the desktop, for when the state cannot be read. */
-export function lockViewLocally() { session.lockLocally(); }
+/** Shows the lock screen without waiting for the desktop, for when the state cannot be read. */
+export function lockViewLocally() { session.lockLocally(); settleInBackground(); }
 
 export function runVaultMaintenance(payload: VaultMaintenancePayload) {
-  return session.maintain((id) => desktop().runVaultMaintenance(payload, id), readStatus);
+  return session.maintain((id) => desktop().runVaultMaintenance(payload, id), readStatus).finally(settleInBackground);
 }
 
 export async function cancelVaultMaintenance(sourceSessionId: string) {
   const state = await fetchVaultStatus();
   if (state.sessionId !== sourceSessionId && state.maintenance?.sourceSessionId !== sourceSessionId) return { state, requested: false };
-  return { state: await session.change(() => desktop().lockVault(state.sessionId)), requested: true };
+  return { state: await session.change(() => answered(desktop().lockVault(state.sessionId))), requested: true };
 }
 
 export function observeVaultStatus(listener: (state: VaultStatus) => void) {
@@ -52,13 +71,15 @@ export function observeVaultStatus(listener: (state: VaultStatus) => void) {
   const poll = async (announced = false) => {
     // A window in the tray is not drawn, so it reads only when the desktop announces a lock or an
     // unlock (onVaultState), and when the visibility changes as it comes back.
-    if (!alive || (!announced && document.visibilityState === "hidden")) return;
+    // A lock the desktop still owes is followed up even there.
+    if (!alive || (!announced && document.visibilityState === "hidden" && !session.sessionToLock)) return;
     // One read at a time, so an older answer never lands after a newer one.
     if (reading) { again ||= announced; return; }
     reading = true;
     try { await fetchVaultStatus(); }
     catch (error) { if (alive && !(error instanceof VaultSessionChangedError)) session.lockLocally(); }
     finally { reading = false; }
+    settleInBackground();
     if (again) { again = false; void poll(true); }
   };
   const desktopUnsubscribe = window.passwordManager?.onVaultState(() => { void poll(true); });
@@ -80,11 +101,14 @@ export function observeVaultStatus(listener: (state: VaultStatus) => void) {
 export function setupVault(payload: VaultSetupPayload) {
   return session.change((id) => desktop().setupVault(payload, id));
 }
-export function unlockVault(payload: VaultUnlockPayload) {
+export async function unlockVault(payload: VaultUnlockPayload) {
+  // A lock still owed would cancel this unlock, so it goes first.
+  await settleDesktopLock();
   return session.change((id) => desktop().unlockVault(payload, id));
 }
 /** Asks Windows Hello. The master password can open the vault meanwhile, and this is then given up. */
-export function unlockWithHello() {
+export async function unlockWithHello() {
+  await settleDesktopLock();
   return session.change((id) => desktop().unlockWithHello(id));
 }
 /** Sets a new master password with the recovery key. The vault stays locked. */
@@ -92,12 +116,13 @@ export function recoverVault(payload: VaultRecoverPayload) {
   return session.change((id) => desktop().recoverVault(payload, id));
 }
 export function lockVault() {
-  const id = session.requireSessionId();
+  session.requireSessionId();
   session.lockLocally();
-  return session.change(() => desktop().lockVault(id));
+  // An unlock asked for right away waits for this lock as well.
+  return settleDesktopLock();
 }
 
-function run<T>(action: (sessionId: string) => Promise<T>) { return session.run(action, readStatus); }
+function run<T>(action: (sessionId: string) => Promise<T>) { return session.run(action, readStatus).finally(settleInBackground); }
 
 export function recordVaultActivity() {
   return run((id) => desktop().recordVaultActivity(id));

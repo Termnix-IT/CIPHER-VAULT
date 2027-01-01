@@ -41,6 +41,13 @@ impl Fixture {
     }
 }
 
+/// Half a second passes, and the wall clock is set back by `back` meanwhile.
+fn set_back(fixture: &Fixture, back: Duration) {
+    let mut clock = fixture.clock.lock().unwrap();
+    let tick = Duration::from_millis(500);
+    *clock = Stamp { monotonic: clock.monotonic + tick, wall: clock.wall + tick - back };
+}
+
 fn password(master: &str) -> Value {
     json!({ "masterPassword": master })
 }
@@ -365,4 +372,57 @@ fn hello_unlock_still_requires_the_master_for_export_recovery_keys_rekey_and_res
         assert!(!fixture.file().exists());
         assert_eq!(vault.take_retired_quick_keys(), [name]);
     }
+}
+
+#[test]
+fn a_clock_correction_keeps_the_vault_open_and_windows_hello_ready() {
+    let fixture = Fixture::new();
+    let vault = &fixture.vault;
+    enroll(vault, Value::Null);
+    vault.set_auto_lock(Some(&session(vault)), Some(&json!({ "autoLockMinutes": null }))).unwrap();
+    let open = session(vault);
+    fixture.advance_to(72);
+    vault.expire();
+    for _ in 0..3 {
+        set_back(&fixture, Duration::from_secs(2));
+        vault.expire();
+        assert_eq!(session(vault), open, "the same session goes on");
+    }
+    // While locked, the correction keeps the sealed root as well.
+    vault.lock_for(LockReason::Manual);
+    set_back(&fixture, Duration::from_secs(2));
+    let intent = begin(vault);
+    assert_eq!(finish(vault, intent).unwrap()["isUnlocked"], true);
+
+    // A larger step back still locks and asks for the master password.
+    set_back(&fixture, Duration::from_secs(6));
+    vault.expire();
+    let status = vault.status().unwrap();
+    assert_eq!((&status["isUnlocked"], &status["lockReason"]), (&json!(false), &json!("clock-change")));
+    assert_eq!(status["windowsHello"]["ready"], false);
+    assert_eq!(vault.begin_quick_unlock(Some(&session(vault))).err().unwrap().kind, ErrorKind::QuickUnlockUnavailable);
+    vault.unlock(Some(&session(vault)), Some(&password(MASTER))).unwrap();
+    assert_eq!(vault.status().unwrap()["windowsHello"]["ready"], true);
+}
+
+#[test]
+fn clock_corrections_do_not_extend_the_idle_time_or_the_master_password_time() {
+    let fixture = Fixture::new();
+    let vault = &fixture.vault;
+    enroll(vault, json!(12));
+    vault.set_auto_lock(Some(&session(vault)), Some(&json!({ "autoLockMinutes": 1 }))).unwrap();
+    // The monotonic clock stands still, as it may during sleep, so only the wall clock can tell.
+    let wall = |seconds: u64| { let mut clock = fixture.clock.lock().unwrap(); clock.wall += Duration::from_secs(seconds); };
+    wall(30);
+    vault.expire();
+    set_back(&fixture, Duration::from_secs(4));
+    vault.expire();
+    wall(28);
+    assert!(vault.is_unlocked(), "58.5 seconds");
+    wall(2);
+    assert_eq!(vault.status().unwrap()["lockReason"], "idle", "60.5 seconds, though the clock shows 56.5");
+    wall(12 * 3600 - 62);
+    assert_eq!(vault.status().unwrap()["windowsHello"]["ready"], true);
+    wall(2);
+    assert_eq!(vault.status().unwrap()["windowsHello"]["ready"], false);
 }

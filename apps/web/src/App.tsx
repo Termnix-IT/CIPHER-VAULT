@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLIPBOARD_CLEAR_AFTER_MS } from "@password-manager/shared";
 import type { DesktopSettingsState, EntryIcon, LanguageSetting, LanguageState, VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload, VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
 import {
-  copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, fetchVaultStatus, generatePassword, getDesktopSettings, getLanguage, dragEntryPassword, changeLanguage, setEntryIcon, setEntryFavorite,
+  copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, fetchVaultStatus, generatePassword, getDesktopSettings, settleDesktopLock, getLanguage, dragEntryPassword, changeLanguage, setEntryIcon, setEntryFavorite,
   recordEntryUse, openEntryUrl, lockVault, lockViewLocally, observeVaultStatus, quitApp, recordVaultActivity, setEntriesGroup, setupVault, unlockVault, unlockWithHello,
   updateEntry, windowControls
 } from "./lib/api";
@@ -267,9 +267,13 @@ export function App() {
   }
 
   async function handleHello() {
+    setIsHelloAsking(true); clearError(); setLockNotice(null);
+    // A lock the desktop still owes starts a new session, which would end the request below before it began.
+    try { await settleDesktopLock(); }
+    catch (error) { setIsHelloAsking(false); showError(failure(error, (m) => m.openFailed)); return; }
     // A lock, or an unlock with the master password, ends this request: its answer is then for an earlier lock screen.
     const request = ++helloRequest.current;
-    setIsHelloAsking(true); clearError(); setLockNotice(null);
+    setIsHelloAsking(true);
     try { await unlockWithHello(); }
     catch (error) {
       if (request === helloRequest.current && !(error instanceof VaultSessionChangedError)) showError(failure(error, (m) => m.openFailed));

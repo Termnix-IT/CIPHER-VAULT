@@ -26,7 +26,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { connect, powershell, screenshot, sendOsMessage, sleep, startE2eProcess, until } from "./lib/webview-e2e.mjs";
+import { connect, powershell, screenshot, sendOsMessage, setSuspended, sleep, startE2eProcess, until } from "./lib/webview-e2e.mjs";
 
 const [exe, screenshotDirectory] = process.argv.slice(2);
 if (!exe || !screenshotDirectory) throw new Error("Usage: node scripts/verify-tauri-shell.mjs <e2e-exe> <screenshot-directory>");
@@ -1596,6 +1596,15 @@ try {
   await submitHello(NEW_PASSWORD);
   await until("Windows Hello on", () => helloSays("Windows Helloを有効にしました"));
   await closeHello();
+
+  // The desktop stops answering, so the screen locks by itself. The desktop then locks too, instead of keeping the
+  // key behind the lock screen, and Windows Hello opens the vault again.
+  setSuspended(child.pid, true);
+  try { await until("the screen locked by itself", () => lockScreenShown(page), 20000); }
+  finally { setSuspended(child.pid, false); }
+  await until("the desktop locked too", async () => !(await status(page)).isUnlocked);
+  await clickHello();
+  await until("the vault opened with Windows Hello", unlockedScreen);
 
   // The time is changed with the master password, and turning it off removes the file.
   await openHelloSettings();

@@ -39,6 +39,175 @@ test("maintenance cannot report success when its final status cannot be verified
   await assert.rejects(client.maintain(async()=>state("target",false),async()=>{throw new Error("unavailable")}),/unavailable/);
   assert.equal(last.isUnlocked,false);
 });
+async function withDesktop(name, passwordManager, check) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "window");
+  try {
+    globalThis.window = { passwordManager };
+    await check(await import(`../apps/web/src/lib/api.ts?${name}`));
+  } finally { if (saved) Object.defineProperty(globalThis, "window", saved); else delete globalThis.window; }
+}
+
+/** A desktop that holds one session, as the core does: a lock or an unlock starts a new one. */
+function fakeDesktop() {
+  const desktop = { current: state("open"), calls: [], answers: true };
+  const answer = () => desktop.answers ? Promise.resolve(desktop.current) : Promise.reject(new Error("no answer"));
+  const start = (kind, id, next) => {
+    desktop.calls.push(`${kind} ${id}`);
+    if (!desktop.answers) return Promise.reject(new Error("no answer"));
+    if (id !== desktop.current.sessionId) return Promise.reject(new Error("sessionChanged"));
+    desktop.current = next;
+    return Promise.resolve(next);
+  };
+  desktop.api = {
+    fetchVaultStatus: answer,
+    lockVault: (id) => start("lock", id, state("locked", false)),
+    unlockVault: (_payload, id) => start("unlock", id, state("with-password")),
+    unlockWithHello: (id) => desktop.current.isUnlocked ? Promise.reject(new Error("quickUnlockUnavailable")) : start("hello", id, state("with-hello")),
+    runVaultMaintenance: () => Promise.reject(new Error("masterPasswordTooShort"))
+  };
+  return desktop;
+}
+
+test("a view locked because the desktop did not answer locks the desktop too, and Windows Hello then opens it", async () => {
+  const desktop = fakeDesktop();
+  await withDesktop("lost-answer", desktop.api, async (api) => {
+    await api.fetchVaultStatus();
+    desktop.answers = false;
+    api.lockViewLocally();
+    await new Promise((resolve) => setTimeout(resolve));
+    assert.deepEqual(desktop.calls, ["lock open"]);
+    assert.equal(desktop.current.isUnlocked, true, "the request did not arrive");
+    desktop.answers = true;
+    assert.equal((await api.unlockWithHello()).sessionId, "with-hello");
+    assert.deepEqual(desktop.calls, ["lock open", "lock open", "hello locked"]);
+    await api.fetchVaultStatus();
+    assert.equal(desktop.calls.length, 3, "an open vault is left alone");
+  });
+});
+
+test("the master password opens the vault after the desktop's lock is settled", async () => {
+  const desktop = fakeDesktop();
+  await withDesktop("lost-answer-password", desktop.api, async (api) => {
+    await api.fetchVaultStatus();
+    desktop.answers = false; api.lockViewLocally(); await new Promise((resolve) => setTimeout(resolve)); desktop.answers = true;
+    assert.equal((await api.unlockVault({ masterPassword: "synthetic" })).sessionId, "with-password");
+    assert.deepEqual(desktop.calls.slice(1), ["lock open", "unlock locked"]);
+  });
+});
+
+test("maintenance refused before it began leaves the desktop locked like the view", async () => {
+  const desktop = fakeDesktop();
+  await withDesktop("refused-maintenance", desktop.api, async (api) => {
+    await api.fetchVaultStatus();
+    await assert.rejects(api.runVaultMaintenance({}), /masterPasswordTooShort/);
+    await new Promise((resolve) => setTimeout(resolve));
+    assert.deepEqual(desktop.calls, ["lock open"]);
+    assert.equal(desktop.current.isUnlocked, false);
+  });
+});
+
+test("polling locks the desktop after a lost answer without the user, also while the window is hidden", async () => {
+  const savedDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const desktop = fakeDesktop();
+  desktop.api.onVaultState = () => () => undefined;
+  try {
+    globalThis.document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
+    await withDesktop("polling", desktop.api, async (api) => {
+      let tick;
+      Object.assign(globalThis.window, { setInterval: (action) => { tick = action; return 1; }, clearInterval() {}, addEventListener() {}, removeEventListener() {} });
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+      const seen = []; const stop = api.observeVaultStatus((value) => { seen.push(value.isUnlocked); });
+      await settle();
+      assert.deepEqual([seen, desktop.calls], [[true], []]);
+      desktop.answers = false; tick(); await settle();
+      assert.equal(seen.at(-1), false);
+      assert.equal(desktop.current.isUnlocked, true);
+      desktop.answers = true; globalThis.document.visibilityState = "hidden"; tick(); await settle();
+      assert.equal(desktop.current.isUnlocked, false, "the lock was sent again");
+      const calls = desktop.calls.length;
+      tick(); await settle();
+      assert.equal(desktop.calls.length, calls, "nothing more is owed");
+      stop();
+    });
+  } finally { if (savedDocument) Object.defineProperty(globalThis, "document", savedDocument); else delete globalThis.document; }
+});
+
+test("a lock request that is never answered is given up after five seconds and sent again", async (context) => {
+  const desktop = fakeDesktop();
+  const lock = desktop.api.lockVault;
+  let silent = true;
+  desktop.api.lockVault = (id) => silent ? (desktop.calls.push(`lost ${id}`), new Promise(() => undefined)) : lock(id);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  await withDesktop("silent", desktop.api, async (api) => {
+    await api.fetchVaultStatus();
+    const locking = assert.rejects(api.lockVault(), { code: "statusUnavailable" });
+    const waiting = assert.rejects(api.unlockWithHello(), { code: "statusUnavailable" });
+    await Promise.resolve();
+    assert.deepEqual(desktop.calls, ["lost open"], "Windows Hello waits for the same lock");
+    context.mock.timers.tick(5000);
+    await Promise.all([locking, waiting]);
+    silent = false;
+    assert.equal((await api.unlockWithHello()).sessionId, "with-hello");
+    assert.deepEqual(desktop.calls, ["lost open", "lock open", "hello locked"]);
+  });
+});
+
+test("an old operation whose status read fails does not lock a newer session", async () => {
+  const client = new VaultClientSession(); client.observe(state("first"));
+  let last; client.subscribe((value) => { last = value; });
+  let fail;
+  const pending = client.run(async () => { throw new Error("synthetic"); }, () => new Promise((_resolve, reject) => { fail = reject; }));
+  await new Promise((resolve) => setTimeout(resolve));
+  client.observe(state("locked", false)); await client.change(async () => state("second"));
+  fail(new Error("no answer"));
+  await assert.rejects(pending, VaultSessionChangedError);
+  assert.deepEqual([last.sessionId, last.isUnlocked], ["second", true]);
+});
+
+test("an unlock waiting for the desktop's lock is given up when that lock fails", async () => {
+  const desktop = fakeDesktop();
+  await withDesktop("failed-settle", desktop.api, async (api) => {
+    await api.fetchVaultStatus();
+    desktop.answers = false; api.lockViewLocally(); await new Promise((resolve) => setTimeout(resolve));
+    desktop.answers = true; desktop.current = state("locked-by-windows", false);
+    await assert.rejects(api.unlockVault({ masterPassword: "synthetic" }), /sessionChanged/);
+    assert.equal(desktop.calls.some((call) => call.startsWith("unlock")), false);
+  });
+});
+
+test("a status read that fails after an unlock does not count against the new session", async () => {
+  const client = new VaultClientSession(); client.observe(state("first", false));
+  let fail;
+  const reading = client.readStatus(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await client.change(async () => state("unlocked"));
+  fail(new Error("no answer"));
+  await assert.rejects(reading, VaultSessionChangedError);
+});
+
+test("the desktop is not locked a second time while a lock, an unlock or maintenance is in progress", async () => {
+  const client = new VaultClientSession(); client.observe(state("open"));
+  assert.equal(client.sessionToLock, null, "an unlocked view");
+  client.lockLocally();
+  assert.equal(client.sessionToLock, "open");
+  for (const kind of ["change", "maintain"]) {
+    const delayed = deferred();
+    const pending = kind === "change" ? client.change(() => delayed.promise) : client.maintain(() => delayed.promise, async () => state("open"));
+    assert.equal(client.sessionToLock, null, kind);
+    await client.readStatus(async () => state("open")).catch(() => undefined);
+    assert.equal(client.sessionToLock, null, kind);
+    delayed.resolve(state("open"));
+    await pending;
+    assert.equal(client.sessionToLock, "open", kind);
+  }
+  const final = deferred();
+  const maintaining = client.maintain(async () => state("open"), () => final.promise);
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(client.sessionToLock, null, "the final status is still being read");
+  final.resolve(state("open")); await maintaining;
+  client.observe(state("locked", false));
+  assert.equal(client.sessionToLock, null, "the desktop locked");
+});
+
 function deferred() {
   let resolve;
   const promise = new Promise((done) => { resolve = done; });

@@ -19,6 +19,14 @@ export function sendOsMessage(window, [message, wparam, lparam = 0]) {
     [void][E2E.Win32]::SendMessageW([IntPtr][long]${Number(window)}, ${message}, [IntPtr]${wparam}, [IntPtr]${lparam})`);
 }
 
+/** Stops every thread of a process this check started, as a PC too busy to answer would, or lets them go on. */
+export function setSuspended(pid, suspended) {
+  const name = suspended ? "NtSuspendProcess" : "NtResumeProcess";
+  const result = powershell(`Add-Type -Namespace E2E -Name Nt -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${name}(System.IntPtr process);'
+    [E2E.Nt]::${name}((Get-Process -Id ${Number(pid)}).Handle)`);
+  if (result !== "0") throw new Error(`${name} failed: ${result}`);
+}
+
 export async function until(label, check, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {

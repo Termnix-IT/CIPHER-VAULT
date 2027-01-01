@@ -11,6 +11,8 @@ export class VaultClientSession {
   private revision = 0;
   private control = 0;
   private blockedSessionId: string | null = null;
+  // The sessions that a lock, an unlock or maintenance in progress began with. Each settles its own in the desktop.
+  private readonly changing: string[] = [];
   private readonly listeners = new Set<(state: VaultStatus) => void>();
 
   subscribe(listener: (state: VaultStatus) => void) {
@@ -54,6 +56,17 @@ export class VaultClientSession {
     }
   }
 
+  /**
+   * The session this view has locked while the desktop may still hold its key, as after an answer that
+   * never came. A lock in the desktop always starts a new session, so the same one means it did not lock.
+   */
+  get sessionToLock() {
+    const id = this.blockedSessionId;
+    return id !== null && this.state?.isUnlocked === false && this.state.sessionId === id && !this.changing.includes(id) ? id : null;
+  }
+
+  private endChange(sessionId: string) { this.changing.splice(this.changing.indexOf(sessionId), 1); }
+
   requireSessionId() {
     if (!this.state?.isUnlocked) throw new VaultSessionChangedError();
     return this.state.sessionId;
@@ -61,7 +74,14 @@ export class VaultClientSession {
 
   async readStatus(read: () => Promise<VaultStatus>) {
     const revision = this.revision;
-    return this.observe(await read(), revision);
+    let state: VaultStatus;
+    try { state = await read(); }
+    catch (error) {
+      // A read that fails late says nothing about a session that began meanwhile, and must not lock it.
+      if (revision !== this.revision) throw new VaultSessionChangedError();
+      throw error;
+    }
+    return this.observe(state, revision);
   }
 
   async change(action: (sessionId: string) => Promise<VaultStatus>) {
@@ -69,7 +89,10 @@ export class VaultClientSession {
     const sessionId = this.state.sessionId;
     const control = ++this.control;
     const revision = ++this.revision;
-    const state = await action(sessionId);
+    this.changing.push(sessionId);
+    let state: VaultStatus;
+    try { state = await action(sessionId); }
+    finally { this.endChange(sessionId); }
     if (control !== this.control) throw new VaultSessionChangedError();
     return this.observe(state, revision);
   }
@@ -78,12 +101,16 @@ export class VaultClientSession {
     if (!this.state) throw new VaultSessionChangedError();
     const sessionId = this.state.sessionId, control = ++this.control;
     ++this.revision; this.lockLocally();
-    try { await action(sessionId); }
-    finally {
-      if (control === this.control) {
-        try { await this.readStatus(read); } catch (error) { this.lockLocally(); throw error; }
+    this.changing.push(sessionId);
+    try {
+      try { await action(sessionId); }
+      finally {
+        if (control === this.control) {
+          try { await this.readStatus(read); }
+          catch (error) { if (!(error instanceof VaultSessionChangedError)) this.lockLocally(); throw error; }
+        }
       }
-    }
+    } finally { this.endChange(sessionId); }
     if (control !== this.control || !this.state) throw new VaultSessionChangedError();
     return this.state;
   }
@@ -106,7 +133,7 @@ export class VaultClientSession {
     } catch (error) {
       if (revision === this.revision) {
         try { this.observe(await read(), revision); }
-        catch (statusError) { if (!(statusError instanceof VaultSessionChangedError)) this.lockLocally(); }
+        catch (statusError) { if (revision === this.revision && !(statusError instanceof VaultSessionChangedError)) this.lockLocally(); }
       }
       assertCurrent();
       throw error;

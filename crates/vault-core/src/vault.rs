@@ -23,7 +23,7 @@ use crate::input::{self, MAX_ENTRIES, now_iso};
 use crate::maintenance;
 use crate::password;
 use crate::selection::{self, Selection};
-use crate::session::{LockReason, Session, Stamp, parse_session_id};
+use crate::session::{Clock, LockReason, Session, Stamp, SteadyClock, parse_session_id};
 use crate::settings;
 use crate::unlock_guard::UnlockGuard;
 use crate::v2::{StoreError, USAGE_SCHEMA_VERSION, V2Store};
@@ -96,7 +96,6 @@ impl From<StoreError> for Failure {
     }
 }
 
-type Clock = Box<dyn Fn() -> Stamp + Send + Sync>;
 
 /// The desktop's own refusal of vault operations, such as while the screen is locked
 /// (assertAvailable in desktop-main.ts). Without one, every operation is available.
@@ -110,7 +109,7 @@ pub struct Vault {
     retired: Mutex<Vec<String>>,
     finishing_quick: AtomicBool,
     guard: UnlockGuard,
-    clock: Clock,
+    clock: SteadyClock,
     failed: AtomicBool,
     writing: AtomicBool,
     backing_up: AtomicBool,
@@ -215,7 +214,8 @@ impl Vault {
         let root = files::data_root(data_directory).map_err(|_| open_failed())?;
         let storage = RwLock::new(Arc::new(open_storage(&root)?));
         // Opening the storage locks once, as openVaultStorage does, so the first status says "manual".
-        let mut session = Session::new(clock());
+        let clock = SteadyClock::new(clock);
+        let mut session = Session::new(clock.now());
         session.set_idle_timeout(settings::read(&root));
         session.lock(LockReason::Manual);
         let session = Mutex::new(session);
@@ -227,7 +227,7 @@ impl Vault {
     }
 
     fn now(&self) -> Stamp {
-        (self.clock)()
+        self.clock.now()
     }
 
     /// Runs `action` on the session with a time read while the session's lock is held. A time
@@ -532,8 +532,12 @@ impl Vault {
     /// lockVaultForSession
     pub fn lock(&self, session_id: Option<&Value>) -> Result<Value> {
         let expected = parse_session_id(session_id)?;
-        self.require_generation(&expected)?;
-        self.lock_for(LockReason::Manual);
+        // Checked and locked in one step, so a request that arrives late never locks a newer session.
+        self.session_at(|session, now| {
+            session.require_generation(&expected, now)?;
+            session.lock(LockReason::Manual);
+            Ok(())
+        })?;
         self.status()
     }
 
