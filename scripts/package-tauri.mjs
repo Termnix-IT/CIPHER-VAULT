@@ -41,7 +41,13 @@ if (build.status !== 0) process.exit(build.status ?? 1);
 assert.ok(existsSync(setup), `the ${version} setup was built`);
 // The bundler marks only the copy inside the setup, so the built exe never updates itself.
 const portable = path.join(RELEASE, "cipher-vault.exe");
-assert.ok(readFileSync(portable).includes("__TAURI_BUNDLE_TYPE_VAR_UNK"), "the portable exe must not carry the setup's bundle type");
+const exe = readFileSync(portable);
+assert.ok(exe.includes("__TAURI_BUNDLE_TYPE_VAR_UNK"), "the portable exe must not carry the setup's bundle type");
+// Windows shows this version in the file's properties; a stale build script would leave the previous one.
+const versionKey = Buffer.from("ProductVersion\0", "utf16le");
+const versionAt = exe.lastIndexOf(versionKey) + versionKey.length;
+const exeVersion = exe.subarray(versionAt, versionAt + 64).toString("utf16le").replace(/^\0+/, "").split("\0")[0];
+assert.equal(exeVersion, version, "the exe's version information must match package.json");
 
 rmSync(OUTPUT, { recursive: true, force: true });
 mkdirSync(OUTPUT);

@@ -53,6 +53,9 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // tauri.conf.json takes the version from here, but Tauri only watches tauri.conf.json itself. Without
+    // this line, a release that changes nothing but the version keeps the previous one in the exe.
+    println!("cargo:rerun-if-changed=../../package.json");
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)))
         .expect("the Tauri build step failed");
 }
