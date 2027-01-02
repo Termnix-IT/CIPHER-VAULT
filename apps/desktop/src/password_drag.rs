@@ -5,9 +5,13 @@
 //! An HTML drag cannot be called off by the page once it has started, so it could outlive a lock. Here
 //! the app owns the data object and the drag source: a lock erases the text at once, every later read
 //! is refused, and the drag is cancelled. What a window has already read cannot be taken back.
+//!
+//! Where no window takes the drop, the caller types the text instead (drop_typing.rs).
 
+use crate::drop_typing::Watch;
 use crate::errors::DesktopError;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,7 +40,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, SHCreateStdEnumFmtEtc, SHDRAGIMAGE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetGUIThreadInfo, GetSystemMetrics, PostMessageW, SM_SWAPBUTTON, WM_MOUSEMOVE, WindowFromPoint,
+    GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetGUIThreadInfo, GetSystemMetrics, KillTimer, PostMessageW, SM_SWAPBUTTON, SetTimer, WM_MOUSEMOVE,
+    WindowFromPoint,
 };
 use windows::core::{BOOL, HRESULT, Ref, implement, w};
 use zeroize::Zeroizing;
@@ -69,18 +74,29 @@ impl DraggedText {
         self.while_live(&mut || {})
     }
 
-    fn while_live(&self, action: &mut dyn FnMut()) -> bool {
-        !self.ended.load(Ordering::SeqCst) && Instant::now() < self.deadline && (self.session)(action)
+    /// Runs the action while the text may still leave, and tells whether it did.
+    pub fn while_live(&self, action: &mut dyn FnMut()) -> bool {
+        let current = || !self.ended.load(Ordering::SeqCst) && Instant::now() < self.deadline;
+        let mut ran = false;
+        // Asked again once the session is held: waiting for it may have taken a while.
+        current()
+            && (self.session)(&mut || {
+                if current() {
+                    action();
+                    ran = true;
+                }
+            })
+            && ran
     }
 
     /// Erases the text. Nothing is readable from here on, even by a window that keeps the data object.
-    fn end(&self) {
+    pub fn end(&self) {
         self.ended.store(true, Ordering::SeqCst);
         // A poisoned lock must not keep the text.
         drop(self.text.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
     }
 
-    fn read<T>(&self, use_text: impl FnOnce(&[u16]) -> T) -> Option<T> {
+    pub fn read<T>(&self, use_text: impl FnOnce(&[u16]) -> T) -> Option<T> {
         let (mut use_text, mut result) = (Some(use_text), None);
         self.while_live(&mut || {
             if let Ok(text) = self.text.lock()
@@ -198,13 +214,21 @@ fn step(live: bool, escape: bool, keys: MODIFIERKEYS_FLAGS, over_own_window: imp
 struct Source {
     dragged: Arc<DraggedText>,
     own_window: HWND,
+    watch: Arc<Watch>,
+    /// Whether the window under the pointer offers to take the text.
+    offered: Cell<bool>,
+    /// Where the button was released with no window offering to take the text.
+    refused_at: Rc<Cell<Option<Spot>>>,
 }
 
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
         match step(self.dragged.live(), escape.as_bool(), keys, || pointer_is_over(self.own_window)) {
             Step::Continue => S_OK,
-            Step::Drop => DRAGDROP_S_DROP,
+            Step::Drop => {
+                self.refused_at.set(if self.offered.get() { None } else { Spot::under_pointer() });
+                DRAGDROP_S_DROP
+            }
             Step::Cancel => {
                 self.dragged.end();
                 DRAGDROP_S_CANCEL
@@ -212,17 +236,22 @@ impl IDropSource_Impl for Source_Impl {
         }
     }
 
-    fn GiveFeedback(&self, _effect: DROPEFFECT) -> HRESULT {
-        DRAGDROP_S_USEDEFAULTCURSORS
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        let offered = effect != DROPEFFECT_NONE;
+        self.offered.set(offered);
+        self.watch.set_taken(offered);
+        if self.watch.show_cursor() { S_OK } else { DRAGDROP_S_USEDEFAULTCURSORS }
     }
 }
 
-fn pointer_is_over(window: HWND) -> bool {
+fn pointer() -> Option<POINT> {
     let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }.is_ok().then_some(point)
+}
+
+fn pointer_is_over(window: HWND) -> bool {
     // Where the pointer is must be known for a drop to go anywhere.
-    if unsafe { GetCursorPos(&mut point) }.is_err() {
-        return true;
-    }
+    let Some(point) = pointer() else { return true };
     unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) == window }
 }
 
@@ -429,7 +458,7 @@ fn primary_button_is_down() -> bool {
 }
 
 /// Whether Escape is down, or was pressed since the last call.
-fn escape_was_pressed() -> bool {
+pub fn escape_was_pressed() -> bool {
     unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) != 0 }
 }
 
@@ -446,11 +475,38 @@ fn check_until(over: &AtomicBool, dragged: &DraggedText, dragging_thread: u32) {
     }
 }
 
+thread_local! {
+    static WATCH: RefCell<Option<Arc<Watch>>> = const { RefCell::new(None) };
+}
+
+/// Sets the cursor of a pointer that rests. OLE asks for it only when the mouse moves, and what is under
+/// the pointer is known only after it has come to rest. The loop that runs the drag serves the timer.
+struct CursorTimer(usize);
+
+impl CursorTimer {
+    fn start(watch: &Arc<Watch>) -> Self {
+        WATCH.set(Some(Arc::clone(watch)));
+        Self(unsafe { SetTimer(None, 0, CHECK_INTERVAL.as_millis() as u32, Some(Self::tick)) })
+    }
+
+    unsafe extern "system" fn tick(_window: HWND, _message: u32, _timer: usize, _time: u32) {
+        WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.show_cursor()));
+    }
+}
+
+impl Drop for CursorTimer {
+    fn drop(&mut self) {
+        let _ = unsafe { KillTimer(None, self.0) };
+        WATCH.set(None);
+    }
+}
+
 struct Ole;
 
 impl Ole {
     fn start() -> Option<Self> {
-        unsafe { OleInitialize(None) }.is_ok().then_some(Self)
+        // Made only on success: dropping it uninitializes.
+        unsafe { OleInitialize(None) }.is_ok().then(|| Self)
     }
 }
 
@@ -460,30 +516,69 @@ impl Drop for Ole {
     }
 }
 
+/// Where the button was released, and the window that was there at that moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub point: POINT,
+    /// A handle as a number, which may go to another thread.
+    pub window: isize,
+    pub released: Instant,
+}
+
+impl Spot {
+    fn under_pointer() -> Option<Self> {
+        let point = pointer()?;
+        Some(Self { point, window: unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) }.0 as isize, released: Instant::now() })
+    }
+}
+
+/// How a drag ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    /// Another window took the text.
+    Taken,
+    /// The button was released here, over another app that takes no drop.
+    Refused(Spot),
+    Cancelled,
+}
+
 /// Runs the drag on the window's own thread and returns once the button is released or it is cancelled.
-/// True when another window took the text. The caller erases the text afterwards.
-pub fn run(window: HWND, dragged: &Arc<DraggedText>, label: &str) -> windows::core::Result<bool> {
+/// The caller erases the text afterwards.
+pub fn run(window: HWND, dragged: &Arc<DraggedText>, label: &str) -> windows::core::Result<Outcome> {
     let _ole = Ole::start().ok_or(E_FAIL)?;
     // The request came through the page, so the button may be up again already. A drag started now
     // would drop at once on whatever is under the pointer.
     if !primary_button_is_down() || !dragged.live() {
-        return Ok(false);
+        return Ok(Outcome::Cancelled);
     }
     let data: IDataObject = Data { dragged: Arc::clone(dragged), image_formats: RefCell::new(Vec::new()) }.into();
-    let source: IDropSource = Source { dragged: Arc::clone(dragged), own_window: window }.into();
+    let (watch, refused_at) = (Arc::new(Watch::default()), Rc::new(Cell::new(None)));
+    let source: IDropSource = Source { dragged: Arc::clone(dragged), own_window: window, watch: Arc::clone(&watch), offered: Cell::new(false), refused_at: Rc::clone(&refused_at) }.into();
     attach_image(&data, label, window);
     let mut effect = DROPEFFECT_NONE;
     // A press from before the drag must not cancel it.
     escape_was_pressed();
     let over = AtomicBool::new(false);
     let dragging_thread = unsafe { GetCurrentThreadId() };
+    let (watching, own_window) = (Arc::clone(&watch), window.0 as isize);
+    std::thread::spawn(move || watching.run(HWND(own_window as _)));
+    let _cursor = CursorTimer::start(&watch);
     let result = std::thread::scope(|scope| {
         scope.spawn(|| check_until(&over, dragged, dragging_thread));
         let result = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) };
         over.store(true, Ordering::SeqCst);
         result
     });
-    Ok(result == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE)
+    watch.end();
+    // A drop and a cancel are both success codes.
+    result.ok()?;
+    // An app that offered to take the text and then did not may have entered it all the same, so it is
+    // not typed there.
+    Ok(match refused_at.get() {
+        _ if result == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE => Outcome::Taken,
+        Some(spot) => Outcome::Refused(spot),
+        None => Outcome::Cancelled,
+    })
 }
 
 #[cfg(test)]
@@ -587,6 +682,14 @@ mod tests {
         assert!(dragged.live());
         dragged.deadline = Instant::now();
         assert!(!dragged.live());
+        assert_eq!(text_of(&dragged), None);
+    }
+
+    #[test]
+    fn a_drag_that_ends_while_waiting_for_the_session_gives_no_text() {
+        let drag = Arc::new(started());
+        let meanwhile = Arc::clone(&drag);
+        let dragged = begin(&drag, "secret", Box::new(move |action| { meanwhile.cancel(); action(); true })).unwrap();
         assert_eq!(text_of(&dragged), None);
     }
 

@@ -18,6 +18,7 @@ Windowsのデスクトップアプリで、Tauri 2 + Rust、React + Vite、SQLit
 - `apps/desktop/src/global_hotkey.rs` と `window_prefs.rs`: ウィンドウを呼び出すシステム全体のキーと、コンパクト表示のサイズ・位置、タスクトレイへの格納と通知の設定を扱う。設定はデータディレクトリの `window-prefs.json` に保存する。
 - `apps/desktop/src/errors.rs` と `i18n.rs`: デスクトップ側のエラーコードと、トレイ・保存ダイアログなどWindowsが表示する日英の文言を持つ。
 - `apps/desktop/src/password_drag.rs`: ログインのパスワードのドラッグ（初期状態は無効）。値は画面に渡さず、ロックの経路（`lock_and_clear` など）から `cancel` を呼んで消す。ロックの経路を増やすときは、そこからも `cancel` を呼ぶ。
+- `apps/desktop/src/drop_typing.rs`: ドロップを受け付けない場所で離したパスワードを、クリックとキー入力で入れる。値は `DraggedText::read` の中だけで送る。離した場所とフォーカスの確認を省かない。実際の入力は自動試験で確かめられないので、合成データで手で確認する。
 - `apps/desktop/src/windows_hello.rs`: Windows Helloの確認と署名を受け持つ。署名と鍵は画面に渡さない。`GetAttestationAsync` など外部と通信しうるAPIは使わない。ロックの経路を増やすときは、そこからも確認の取り消しを呼ぶ。自動試験では本物の確認画面を出さず、`e2e` 機能の偽物を使う。
 - `apps/desktop/src/recovery_kit.rs`: リカバリーキーを、本人が保存ダイアログで選んだ場所へテキストで保存する。キーそのものは、DB・ログ・保管庫のデータフォルダに書き込まない。
 - `apps/web/src/lib/i18n/`: 画面の日英の文言とエラーの文言。画面のコードに文言を直接書かず、`ja.ts` と `en.ts` の両方に足す。エラーコードを足すときは `packages/shared/src/error-codes.json` と両方の言語の文言を揃える。

@@ -443,7 +443,7 @@ export const en: Messages = {
     dragQuestion: "Allow dragging passwords?",
     dragConfirm: "Allow",
     dragPasswordWarning: "If you drop it in the wrong place, the password may be shown or sent as plain text.",
-    dragPasswordWarningNote: "In Windows, other apps the pointer passes over can also read the password during the drag. Unlike a copy, a password that was handed over isn't cleared after 30 seconds.",
+    dragPasswordWarningNote: "In apps that don't accept drops, the place where you release is clicked and the password is typed there. In Windows, other apps the pointer passes over can also read the password during the drag. Unlike a copy, a password that was handed over isn't cleared after 30 seconds.",
     dragOn: "Passwords can now be dragged",
     dragOff: "Passwords can no longer be dragged",
     hotkey: "Summon key",

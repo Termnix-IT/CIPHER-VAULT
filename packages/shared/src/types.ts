@@ -229,7 +229,7 @@ export type PasswordManagerDesktopApi = {
   getDesktopSettings: () => Promise<DesktopSettingsState>;
   setDesktopSettings: (payload: DesktopSettingsPayload, sessionId: string) => Promise<DesktopSettingsState>;
   setPasswordDrag: (enabled: boolean, sessionId: string) => Promise<DesktopSettingsState>;
-  /** Drags a login's password into another app. Resolves once the drag is over, true if a window took it. */
+  /** Drags a login's password into another app. Resolves once the drag is over, true if a window took it or it was typed there. */
   dragEntryPassword: (id: string, sessionId: string) => Promise<boolean>;
   /** The language when the page was loaded, for the first drawing. */
   initialLanguage: Language;

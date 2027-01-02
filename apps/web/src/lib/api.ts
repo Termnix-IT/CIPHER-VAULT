@@ -185,7 +185,7 @@ export function getLanguage() {
 export function changeLanguage(setting: LanguageSetting) {
   return desktop().setLanguage(setting);
 }
-/** Returns once the drag is over, with whether another window took the password. */
+/** Returns once the drag is over, with whether the password went to another window. */
 export function dragEntryPassword(entryId: string) {
   return run((id) => desktop().dragEntryPassword(entryId, id));
 }

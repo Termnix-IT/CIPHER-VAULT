@@ -13,6 +13,7 @@ mod autostart;
 mod backup_download;
 mod clipboard;
 mod data_directory;
+mod drop_typing;
 mod electron_guard;
 // The e2e build has no browser, save dialog or WebView2 policy check, and so not all of their texts.
 #[cfg_attr(feature = "e2e", allow(dead_code))]
@@ -37,11 +38,12 @@ mod windows_clipboard;
 
 use cipher_vault_core::{LockReason, Vault};
 use clipboard::ExpiringClipboard;
+use drop_typing::Refusal;
 use errors::DesktopError;
 use global_hotkey::{Hotkey, HotkeyListener};
 use i18n::{CurrentLanguage, Language, LanguageSetting};
 use os_events::{OsEvent, PowerGuard};
-use password_drag::PasswordDrag;
+use password_drag::{Outcome, PasswordDrag};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -780,8 +782,8 @@ async fn entry_url_open(vault: State<'_, Shared>, session_id: Option<Value>, id:
     .await
 }
 
-/// Drags a login's password, as `password_drag.rs` describes. Returns once the drag is over, with
-/// whether another window took the text.
+/// Drags a login's password, as `password_drag.rs` describes, and types it where no drop is taken, as
+/// `drop_typing.rs` does. Returns once it is over, with whether the text went to another window.
 #[tauri::command]
 async fn entry_password_drag(
     window: WebviewWindow, vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, id: Option<Value>,
@@ -810,10 +812,23 @@ async fn entry_password_drag(
             let _ = done.send(password_drag::run(windows::Win32::Foundation::HWND(handle as _), &text, &label));
         });
         let outcome = started.ok().and_then(|()| result.recv().ok());
+        let typed = match outcome {
+            Some(Ok(Outcome::Refused(spot))) => Some(drop_typing::enter(windows::Win32::Foundation::HWND(handle as _), spot, &dragged)),
+            _ => None,
+        };
         desktop.drag.finish(&dragged);
-        let Some(Ok(taken)) = outcome else {
-            trace("password-drag-failed");
-            return Err(DesktopError::DragFailed.vault_error(500));
+        let failed = |error: DesktopError| {
+            trace(&format!("password-drag-failed {}", error.code()));
+            Err(error.vault_error(409))
+        };
+        let taken = match (outcome, typed) {
+            (_, Some(Ok(()))) => true,
+            (_, Some(Err(Refusal::Ended))) | (Some(Ok(Outcome::Cancelled)), _) => false,
+            (_, Some(Err(Refusal::NoField))) => return failed(DesktopError::DragNoField),
+            (_, Some(Err(Refusal::Elevated))) => return failed(DesktopError::DragElevated),
+            (_, Some(Err(Refusal::Untypable))) => return failed(DesktopError::DragUntypable),
+            (Some(Ok(Outcome::Taken)), _) => true,
+            _ => return failed(DesktopError::DragFailed),
         };
         trace(&format!("password-drag-ended {taken}"));
         Ok(json!(taken))
