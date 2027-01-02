@@ -1154,23 +1154,24 @@ try {
   await submitPassword(page, NEW_PASSWORD, false);
   await until("unlocked again", async () => (await status(page)).isUnlocked && !(await lockScreenShown(page)));
 
-  // ---- Dragging a password: refused until the setting is on, for a login only, and never after a lock.
+  // ---- Dragging a login's ID, and its password once the setting is on; nothing of other kinds, and never after a lock.
   const DRAG_SWITCH = '.settings-dialog input[aria-labelledby="settings-drag-label"]';
   const handles = () => page.evaluate(`document.querySelectorAll(".entry-view-field .drag-source").length`);
   const dragSession = (await status(page)).sessionId;
   const draggable = await page.evaluate(`window.passwordManager.createEntry({ serviceName: "ドラッグの確認", loginId: "synthetic-drag-id", password: "synthetic-drag-password" }, ${JSON.stringify(dragSession)})`);
   const apiKey = await page.evaluate(`window.passwordManager.createEntry({ type: "apiKey", serviceName: "ドラッグできないキー", apiKey: { key: "synthetic-drag-key" } }, ${JSON.stringify(dragSession)})`);
   const drag = (id, session = dragSession) => settle(page, `window.passwordManager.dragEntryPassword(${JSON.stringify(id)}, ${JSON.stringify(session)})`);
+  const dragId = (id, session = dragSession) => settle(page, `window.passwordManager.dragEntryLoginId(${JSON.stringify(id)}, ${JSON.stringify(session)})`);
   const desktopSettings = () => page.evaluate("window.passwordManager.getDesktopSettings()");
   await menu(page, "項目", "一覧を更新");
   await until("the entry to drag", () => screenHas(page, "ドラッグの確認"));
   await click(page, `button[data-entry-id="${draggable.id}"]`);
   await until("the opened entry", () => page.evaluate(`document.querySelector(".inspector-title")?.textContent === "ドラッグの確認"`));
-  result.drag = { initial: (await desktopSettings()).dragPassword, handles: await handles(), off: await drag(draggable.id),
+  result.drag = { initial: (await desktopSettings()).dragPassword, handles: await handles(), off: await drag(draggable.id), loginId: await dragId(draggable.id), apiKeyId: await dragId(apiKey.id),
     otherSession: await settle(page, `window.passwordManager.setPasswordDrag(true, "00000000-0000-4000-8000-000000000000")`),
     invalid: await settle(page, `window.passwordManager.setPasswordDrag("yes", ${JSON.stringify(dragSession)})`) };
-  assert.deepEqual(result.drag, { initial: false, handles: 1, off: { error: "dragDisabled" }, otherSession: { error: "changed" }, invalid: { error: "desktopSettingsInvalid" } },
-    "off by default: only the login ID has a handle, and the desktop refuses as well");
+  assert.deepEqual(result.drag, { initial: false, handles: 1, off: { error: "dragDisabled" }, loginId: { value: false }, apiKeyId: { error: "notDraggable" }, otherSession: { error: "changed" }, invalid: { error: "desktopSettingsInvalid" } },
+    "off by default: only the login ID is dragged, and the desktop refuses the password as well");
   await menu(page, "ツール", "設定…");
   await until("the drag setting", () => page.evaluate(`!!document.querySelector(".settings-dialog[open]") && document.querySelector(${JSON.stringify(DRAG_SWITCH)})?.disabled === false`));
   assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(DRAG_SWITCH)}).checked`), false);
@@ -1188,7 +1189,7 @@ try {
   mark = events.length;
   // No mouse button is held here, so the drag ends before it could drop anything.
   result.dragOn = { noButton: await drag(draggable.id), events: events.slice(mark).filter((event) => event.startsWith("password-drag")), apiKey: await drag(apiKey.id), unknown: await drag("00000000-0000-4000-8000-000000000000") };
-  assert.deepEqual(result.dragOn, { noButton: { value: false }, events: ["password-drag-started", "password-drag-ended false"], apiKey: { error: "passwordNotDraggable" }, unknown: { error: "entryNotFound" } });
+  assert.deepEqual(result.dragOn, { noButton: { value: false }, events: ["password-drag-started", "password-drag-ended false"], apiKey: { error: "notDraggable" }, unknown: { error: "entryNotFound" } });
   assert.equal(await page.evaluate(`document.body.innerText.includes("synthetic-drag-password")`), false, "the password stays masked");
   // A value is dragged only after it was held still: a drag that starts at once, or after the pointer
   // moved, is called off. Pointer and drag events stand in for the mouse, which a person holds.
@@ -1211,6 +1212,7 @@ try {
     window.dispatchEvent(new PointerEvent("pointerup", at(0)));
     return { pressing, lifted, refused: event.defaultPrevented, carried };
   })()`);
+  mark = events.length;
   result.hold = {
     quick: await holdThenDrag(LOGIN_ID, { wait: 0 }),
     moved: await holdThenDrag(LOGIN_ID, { wait: 700, move: true }),
@@ -1221,12 +1223,16 @@ try {
     quick: { pressing: true, lifted: false, refused: true, carried: "" },
     moved: { pressing: true, lifted: false, refused: true, carried: "" },
     released: { pressing: true, lifted: false, refused: true, carried: "" },
-    held: { pressing: true, lifted: true, refused: false, carried: "synthetic-drag-id" },
-  });
+    held: { pressing: true, lifted: true, refused: true, carried: "" },
+  }, "the page's own drag never carries the value");
+  await until("the login ID's drag after the hold", () => events.slice(mark).includes("login-id-drag-ended false"));
+  result.holdEvents = events.slice(mark).filter((event) => event.includes("-drag-"));
+  assert.deepEqual(result.holdEvents, ["login-id-drag-started", "login-id-drag-ended false"], "only the hold reaches the desktop");
+  await until("the login ID's mark gone", () => page.evaluate(`!document.querySelector(".drag-source--dragging")`));
   assert.equal(await page.evaluate(`document.querySelectorAll(".drag-source--pressing, .drag-source--lifted, .drag-source--dragging").length`), 0, "letting go leaves no press behind");
   await until("the hint to hold first", () => screenHas(page, "長押ししてからドラッグしてください"));
-  // The password's own drag is always the desktop's, so the page's is called off either way; the desktop is
-  // asked only after a hold. No button is held here, so that drag ends at once.
+  // The desktop runs both drags, so the page's is called off either way; the desktop is asked only after a
+  // hold. No button is held here, so that drag ends at once.
   mark = events.length;
   result.passwordHold = { quick: await holdThenDrag(PASSWORD_VALUE, { wait: 0 }) };
   await sleep(500);
@@ -1258,8 +1264,8 @@ try {
   await screenshot(page, screenshotDirectory, "tauri-shell-drag-handle");
   await page.evaluate(`window.passwordManager.lockVault(${JSON.stringify(dragSession)})`);
   await until("the lock screen", () => lockScreenShown(page));
-  result.dragLocked = { drag: await drag(draggable.id), setting: await settle(page, `window.passwordManager.setPasswordDrag(false, ${JSON.stringify(dragSession)})`), handles: await handles() };
-  assert.deepEqual(result.dragLocked, { drag: { error: "locked" }, setting: { error: "locked" }, handles: 0 });
+  result.dragLocked = { drag: await drag(draggable.id), loginId: await dragId(draggable.id), setting: await settle(page, `window.passwordManager.setPasswordDrag(false, ${JSON.stringify(dragSession)})`), handles: await handles() };
+  assert.deepEqual(result.dragLocked, { drag: { error: "locked" }, loginId: { error: "locked" }, setting: { error: "locked" }, handles: 0 });
   await submitPassword(page, NEW_PASSWORD, false);
   await until("unlocked again", async () => (await status(page)).isUnlocked && !(await lockScreenShown(page)));
   const lastSession = JSON.stringify((await status(page)).sessionId);

@@ -79,6 +79,7 @@
     getDesktopSettings: () => call("settings_desktop_get"),
     setDesktopSettings: (payload, sessionId) => call("settings_desktop_set", { sessionId, payload }),
     setPasswordDrag: (enabled, sessionId) => call("settings_password_drag_set", { sessionId, enabled }),
+    dragEntryLoginId: (id, sessionId) => call("entry_login_id_drag", { sessionId, id }),
     dragEntryPassword: (id, sessionId) => call("entry_password_drag", { sessionId, id }),
     // main.rs fills in the language before the page loads, so nothing is drawn in another one first.
     initialLanguage: "__INITIAL_LANGUAGE__",

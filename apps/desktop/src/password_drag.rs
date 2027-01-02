@@ -1,6 +1,6 @@
-//! Dragging a login's password, still masked, into another app's field. It is off until the user turns
-//! it on in the settings. The screen names only the entry: the password is read from the vault here and
-//! handed to the window under the pointer by OLE, as the login ID's HTML drag is.
+//! Dragging a login's ID, or its password, still masked, into another app's field. The password's drag is
+//! off until the user turns it on in the settings. The screen names only the entry: the value is read
+//! from the vault here and handed to the window under the pointer by OLE.
 //!
 //! An HTML drag cannot be called off by the page once it has started, so it could outlive a lock. Here
 //! the app owns the data object and the drag source: a lock erases the text at once, every later read
@@ -113,8 +113,15 @@ impl DraggedText {
     }
 }
 
-/// The one drag that may run, and only while the setting is on. Locking, quitting and hiding the window
-/// call `cancel`.
+/// What of a login is dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    LoginId,
+    Password,
+}
+
+/// The one drag that may run, that of a password only while the setting is on. Locking, quitting and
+/// hiding the window call `cancel`.
 #[derive(Default)]
 pub struct PasswordDrag {
     enabled: AtomicBool,
@@ -132,19 +139,19 @@ impl PasswordDrag {
         }
     }
 
-    pub fn require_enabled(&self) -> Result<(), DesktopError> {
-        if self.enabled.load(Ordering::SeqCst) { Ok(()) } else { Err(DesktopError::DragDisabled) }
+    pub fn require_enabled(&self, field: Field) -> Result<(), DesktopError> {
+        if field == Field::LoginId || self.enabled.load(Ordering::SeqCst) { Ok(()) } else { Err(DesktopError::DragDisabled) }
     }
 
-    /// Taken before the password is read. `begin` refuses it when a cancel came in between.
+    /// Taken before the value is read. `begin` refuses it when a cancel came in between.
     pub fn ticket(&self) -> u64 {
         self.cancels.load(Ordering::SeqCst)
     }
 
-    pub fn begin(&self, ticket: u64, text: &str, session: WhileCurrent) -> Result<Arc<DraggedText>, DesktopError> {
+    pub fn begin(&self, field: Field, ticket: u64, text: &str, session: WhileCurrent) -> Result<Arc<DraggedText>, DesktopError> {
         let mut current = self.current.lock().map_err(|_| DesktopError::DragFailed)?;
         // Asked again under the lock: a drag begun after the setting went off would not be cancelled.
-        self.require_enabled()?;
+        self.require_enabled(field)?;
         // The window that takes the text reads it up to the first NUL, so a part of it would be entered.
         if ticket != self.ticket() || text.contains('\0') {
             return Err(DesktopError::DragFailed);
@@ -206,7 +213,7 @@ fn step(live: bool, escape: bool, keys: MODIFIERKEYS_FLAGS, over_own_window: imp
     if keys.contains(MK_LBUTTON) {
         return Step::Continue;
     }
-    // Dropped on this app, the password would be shown in the search field or a form.
+    // Dropped on this app, a password would be shown in the search field or a form.
     if over_own_window() { Step::Cancel } else { Step::Drop }
 }
 
@@ -603,7 +610,7 @@ mod tests {
     }
 
     fn begin(drag: &PasswordDrag, text: &str, session: WhileCurrent) -> Result<Arc<DraggedText>, DesktopError> {
-        drag.begin(drag.ticket(), text, session)
+        drag.begin(Field::Password, drag.ticket(), text, session)
     }
 
     fn text_of(dragged: &DraggedText) -> Option<String> {
@@ -613,14 +620,24 @@ mod tests {
     #[test]
     fn nothing_is_dragged_until_the_setting_is_on() {
         let drag = PasswordDrag::default();
-        assert_eq!(drag.require_enabled(), Err(DesktopError::DragDisabled));
+        assert_eq!(drag.require_enabled(Field::Password), Err(DesktopError::DragDisabled));
         assert_eq!(begin(&drag, "secret", open()).err(), Some(DesktopError::DragDisabled));
         drag.set_enabled(true);
-        assert_eq!(drag.require_enabled(), Ok(()));
+        assert_eq!(drag.require_enabled(Field::Password), Ok(()));
         let dragged = begin(&drag, "secret", open()).unwrap();
         assert_eq!(text_of(&dragged).as_deref(), Some("secret\0"));
         drag.set_enabled(false);
         assert_eq!(text_of(&dragged), None, "turning it off erases the text of a drag in progress");
+    }
+
+    #[test]
+    fn a_login_id_is_dragged_without_the_setting() {
+        let drag = PasswordDrag::default();
+        assert_eq!(drag.require_enabled(Field::LoginId), Ok(()));
+        let dragged = drag.begin(Field::LoginId, drag.ticket(), "user", open()).unwrap();
+        assert_eq!(text_of(&dragged).as_deref(), Some("user\0"));
+        drag.cancel();
+        assert_eq!(text_of(&dragged), None, "a lock ends it like any other");
     }
 
     #[test]
@@ -654,7 +671,7 @@ mod tests {
         let drag = started();
         let ticket = drag.ticket();
         drag.cancel();
-        assert_eq!(drag.begin(ticket, "secret", open()).err(), Some(DesktopError::DragFailed));
+        assert_eq!(drag.begin(Field::Password, ticket, "secret", open()).err(), Some(DesktopError::DragFailed));
         assert!(begin(&drag, "secret", open()).is_ok(), "the next drag is not affected");
     }
 

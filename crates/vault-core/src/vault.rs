@@ -495,15 +495,24 @@ impl Vault {
     /// The password of a login, for the desktop's drag. Like `open_entry_url`, it takes only the entry's
     /// id. The desktop keeps asking `require_session` while the drag goes on.
     pub fn login_password(&self, session_id: Option<&Value>, id: Option<&Value>) -> Result<Zeroizing<String>> {
+        self.login_text(session_id, id, "password")
+    }
+
+    /// The login ID of a login, for the same drag.
+    pub fn login_id(&self, session_id: Option<&Value>, id: Option<&Value>) -> Result<Zeroizing<String>> {
+        self.login_text(session_id, id, "loginId")
+    }
+
+    fn login_text(&self, session_id: Option<&Value>, id: Option<&Value>, field: &str) -> Result<Zeroizing<String>> {
         self.with_session(session_id, |_| {
             let mut entry = self.entry(id)?;
-            // A login is stored without a type; the other kinds' secrets are never dragged.
-            let password = match entry.get_mut("password").map(Value::take) {
-                Some(Value::String(password)) if entry.get("type").is_none() => Ok(Zeroizing::new(password)),
-                _ => Err(VaultError::bad_request(ErrorKind::PasswordNotDraggable)),
+            // A login is stored without a type; nothing of the other kinds is dragged.
+            let text = match entry.get_mut(field).map(Value::take) {
+                Some(Value::String(text)) if entry.get("type").is_none() => Ok(Zeroizing::new(text)),
+                _ => Err(VaultError::bad_request(ErrorKind::NotDraggable)),
             };
             input::wipe_texts(&mut entry);
-            password
+            text
         })
     }
 

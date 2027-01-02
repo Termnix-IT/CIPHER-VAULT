@@ -88,7 +88,7 @@ export const ja = {
     topFailed: "最前面の表示を切り替えられませんでした",
     quitFailed: "アプリを終了できませんでした",
     languageFailed: "言語を変更できませんでした",
-    dragFailed: "パスワードをドラッグできませんでした",
+    dragFailed: "ドラッグできませんでした",
     settingsFailed: "設定を保存できませんでした",
     refusedLocked: "保管庫がロックされています",
     refusedNothing: "先に項目を選んでください",

@@ -6,6 +6,7 @@ import { GroupDialog } from "../components/GroupDialog";
 import { EntryIconBadge } from "../components/EntryIconBadge";
 import { EntryIconPicker } from "../components/EntryIconPicker";
 import { FeedbackToast } from "../components/FeedbackToast";
+import type { DragField } from "../lib/api";
 import { askConfirm, askDiscard } from "../lib/confirm";
 import { SIDEBAR_DEFAULT_WIDTH, clampSidebarWidth, readFavoritesOnly, readListSort, readSidebarWidth, saveFavoritesOnly, saveListSort, saveSidebarWidth } from "../lib/layout-prefs";
 import { BackIcon, ChevronIcon, CloseIcon, EntriesIcon, FolderPlusIcon, PencilIcon, PlusIcon, SearchIcon, StarIcon, TrashIcon } from "../components/Icons";
@@ -52,7 +53,8 @@ type VaultDashboardProps = {
   onSetEntryFavorite: (id: string, favorite: boolean) => void;
   onOpenUrl: (id: string) => void;
   /** Present while the settings allow dragging a password. */
-  onDragPassword?: (id: string) => Promise<void>;
+  onDragField: (id: string, field: DragField) => Promise<void>;
+  canDragPassword: boolean;
   onDragTooSoon?: () => void;
   /** Grows each time Ctrl+F asks for the search box. */
   searchFocusRequest: number;
@@ -460,7 +462,7 @@ export function VaultDashboard(props: VaultDashboardProps) {
           onGenerate={props.onGeneratePassword}
           onCopy={(value, label) => props.onCopyToClipboard(value, label, !isFormOpen && !props.isEditingEntry ? selectedEntry?.id : undefined)}
           onOpenUrl={!isFormOpen && !props.isEditingEntry && selectedEntry ? () => props.onOpenUrl(selectedEntry.id) : undefined}
-          onDragPassword={!isFormOpen && !props.isEditingEntry && selectedEntry && props.onDragPassword ? () => props.onDragPassword!(selectedEntry.id) : undefined}
+          onDragField={!isFormOpen && !props.isEditingEntry && selectedEntry ? (field) => props.onDragField(selectedEntry.id, field) : undefined} canDragPassword={props.canDragPassword}
           onDragTooSoon={props.onDragTooSoon}
           onSave={async (payload) => {
             if (isFormOpen) { await props.onCreateEntry(payload); props.onFormOpenChange(false); }

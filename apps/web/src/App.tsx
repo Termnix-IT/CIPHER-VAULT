@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLIPBOARD_CLEAR_AFTER_MS } from "@password-manager/shared";
 import type { DesktopSettingsState, EntryIcon, LanguageSetting, LanguageState, VaultEntry, VaultEntrySummary, VaultEntryUpsertPayload, VaultMaintenanceOperation, VaultStatus } from "@password-manager/shared/types";
 import {
-  copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, fetchVaultStatus, generatePassword, getDesktopSettings, settleDesktopLock, getLanguage, dragEntryPassword, changeLanguage, setEntryIcon, setEntryFavorite,
+  copyText, createEntry, deleteEntry, fetchEntries, fetchEntry, fetchVaultStatus, generatePassword, getDesktopSettings, settleDesktopLock, getLanguage, dragEntryField, changeLanguage, setEntryIcon, setEntryFavorite,
   recordEntryUse, openEntryUrl, lockVault, lockViewLocally, observeVaultStatus, quitApp, recordVaultActivity, setEntriesGroup, setupVault, unlockVault, unlockWithHello,
-  updateEntry, windowControls
+  updateEntry, windowControls,
+  type DragField
 } from "./lib/api";
 import { LockScreen } from "./pages/LockScreen";
 import { VaultDashboard, type CopyNotice } from "./pages/VaultDashboard";
@@ -437,11 +438,11 @@ export function App() {
     }
   }
 
-  /** Windows runs the drag, so this returns once it is over. It is not a use, as dragging the login ID is not. */
-  async function handleDragPassword(id: string) {
+  /** Windows runs the drag, so this returns once it is over. It does not count as a use. */
+  async function handleDragField(id: string, field: DragField) {
     const epoch = viewEpoch.current;
     clearError();
-    try { await dragEntryPassword(id); }
+    try { await dragEntryField(id, field); }
     catch (error) { if (isCurrent(epoch)) showError(failure(error, (m) => m.dragFailed)); }
   }
 
@@ -750,7 +751,7 @@ export function App() {
           onSetEntryFavorite={(id, favorite) => { void handleSetEntryFavorite(id, favorite); }}
           onDirtyChange={setHasUnsavedChanges}
           onDetailChange={setCompactDetailId}
-          onDragPassword={dragPassword ? handleDragPassword : undefined}
+          onDragField={handleDragField} canDragPassword={dragPassword}
           onDragTooSoon={() => showNotice(() => t.editor.dragTooSoon, "info")}
           searchFocusRequest={searchFocusRequest}
         />
@@ -789,7 +790,7 @@ export function App() {
           onCopyToClipboard={handleCopyToClipboard}
           onSetEntryFavorite={(id, favorite) => { void handleSetEntryFavorite(id, favorite); }}
           onOpenUrl={(id) => { void handleOpenUrl(id); }}
-          onDragPassword={dragPassword ? handleDragPassword : undefined}
+          onDragField={handleDragField} canDragPassword={dragPassword}
           onDragTooSoon={() => showNotice(() => t.editor.dragTooSoon, "info")}
           searchFocusRequest={searchFocusRequest}
         />

@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "entry_favorite_set",
     "entry_use_record",
     "entry_url_open",
+    "entry_login_id_drag",
     "entry_password_drag",
     "settings_password_drag_set",
     "language_get",

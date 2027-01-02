@@ -4,6 +4,7 @@ import { EntryEditor } from "../components/EntryEditor";
 import { EntryIconBadge } from "../components/EntryIconBadge";
 import { FeedbackToast } from "../components/FeedbackToast";
 import { BackIcon, CloseIcon, ExpandIcon, PinIcon, SearchIcon, StarIcon } from "../components/Icons";
+import type { DragField } from "../lib/api";
 import { byLastUsed, byName, entrySubtitle, entryTypeLabel, matchesSearch, normalizeSearch } from "../lib/entry-list";
 import { AppError, currentLanguage, t } from "../lib/i18n";
 import type { CopyNotice } from "./VaultDashboard";
@@ -28,7 +29,8 @@ type CompactViewProps = {
   onOpenUrl: (id: string) => void;
   onSetEntryFavorite: (id: string, favorite: boolean) => void;
   /** Present while the settings allow dragging a password. */
-  onDragPassword?: (id: string) => Promise<void>;
+  onDragField: (id: string, field: DragField) => Promise<void>;
+  canDragPassword: boolean;
   onDragTooSoon?: () => void;
   onDirtyChange: (dirty: boolean) => void;
   /** The entry shown in full, or null for the list. The shortcuts act only on this one. */
@@ -154,7 +156,7 @@ export function CompactView(props: CompactViewProps) {
           onDirtyChange={props.onDirtyChange} onGenerate={noGeneration} onSave={noSave} onCancel={noCancel}
           onCopy={(value, label) => props.onCopyToClipboard(value, label, selectedEntry.id)}
           onOpenUrl={() => props.onOpenUrl(selectedEntry.id)}
-          onDragPassword={props.onDragPassword && (() => props.onDragPassword!(selectedEntry.id))} onDragTooSoon={props.onDragTooSoon} />}
+          onDragField={(field) => props.onDragField(selectedEntry.id, field)} canDragPassword={props.canDragPassword} onDragTooSoon={props.onDragTooSoon} />}
     </section> : <div className="entry-list compact-list" ref={listRef} onKeyDown={moveFocus}>
       {props.isLoading && <p className="empty-state-text" role="status">{t.common.loading}</p>}
       {!props.isLoading && groups.length === 0 && <div className="list-empty" role="status">

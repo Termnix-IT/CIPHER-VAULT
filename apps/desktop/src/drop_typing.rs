@@ -1,6 +1,6 @@
-//! Entering a dragged password where no drop is taken. Most plain Windows input fields never register
+//! Entering a dragged login ID or password where no drop is taken. Most plain Windows input fields never register
 //! as a drop target, so OLE has nobody to hand the text to. When the button is released over such a
-//! field, it is clicked as a person would, and the password is sent as keystrokes.
+//! field, it is clicked as a person would, and the text is sent as keystrokes.
 //!
 //! UI Automation only tells what is under the pointer: a field, something that is surely none (a button,
 //! a list, a page), or a window that describes nothing, as some toolkits and games draw. The last is

@@ -87,7 +87,7 @@ export const en: Messages = {
     topFailed: "Couldn't change whether the window stays on top",
     quitFailed: "Couldn't quit the app",
     languageFailed: "Couldn't change the language",
-    dragFailed: "Couldn't drag the password",
+    dragFailed: "Couldn't drag the value",
     settingsFailed: "Couldn't save the settings",
     refusedLocked: "The vault is locked",
     refusedNothing: "Choose an item first",

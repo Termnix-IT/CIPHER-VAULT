@@ -544,8 +544,6 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .drag-status { flex: none; color: var(--accent); font: 500 12px var(--font-ui); letter-spacing: 0; white-space: nowrap; }
 .drag-source + .drag-status { margin-left: 8px; }
 .drag-status:empty { display: none; }
-/* Only the field's name is shown while dragging. It is placed off screen for the browser to copy. */
-.drag-image { position: fixed; top: -100px; left: 0; padding: 4px 10px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--raised); color: var(--text); font-size: 12px; }
 .editor-actions {
   height: 56px; padding: 0 var(--detail-pad-right) 0 24px; display: flex; align-items: center; gap: 12px; flex-shrink: 0;
   border-top: 1px solid var(--border);

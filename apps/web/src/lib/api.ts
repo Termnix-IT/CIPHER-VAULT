@@ -185,9 +185,11 @@ export function getLanguage() {
 export function changeLanguage(setting: LanguageSetting) {
   return desktop().setLanguage(setting);
 }
-/** Returns once the drag is over, with whether the password went to another window. */
-export function dragEntryPassword(entryId: string) {
-  return run((id) => desktop().dragEntryPassword(entryId, id));
+/** What of a login can be dragged into another app. */
+export type DragField = "loginId" | "password";
+/** Returns once the drag is over, with whether the value went to another window. */
+export function dragEntryField(entryId: string, field: DragField) {
+  return run((id) => field === "password" ? desktop().dragEntryPassword(entryId, id) : desktop().dragEntryLoginId(entryId, id));
 }
 /** Quits the app completely. Like closing the window, it needs no session. */
 export function quitApp() {

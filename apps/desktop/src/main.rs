@@ -43,7 +43,7 @@ use errors::DesktopError;
 use global_hotkey::{Hotkey, HotkeyListener};
 use i18n::{CurrentLanguage, Language, LanguageSetting};
 use os_events::{OsEvent, PowerGuard};
-use password_drag::{Outcome, PasswordDrag};
+use password_drag::{Field, Outcome, PasswordDrag};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -782,32 +782,59 @@ async fn entry_url_open(vault: State<'_, Shared>, session_id: Option<Value>, id:
     .await
 }
 
-/// Drags a login's password, as `password_drag.rs` describes, and types it where no drop is taken, as
-/// `drop_typing.rs` does. Returns once it is over, with whether the text went to another window.
+/// Drags a login's password. It is refused until the user allows it in the settings.
 #[tauri::command]
 async fn entry_password_drag(
     window: WebviewWindow, vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, id: Option<Value>,
 ) -> Result<Value, Value> {
+    drag_entry(Field::Password, window, vault, desktop, session_id, id).await
+}
+
+/// Drags a login's ID. It needs no setting, as it is no secret.
+#[tauri::command]
+async fn entry_login_id_drag(
+    window: WebviewWindow, vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, id: Option<Value>,
+) -> Result<Value, Value> {
+    drag_entry(Field::LoginId, window, vault, desktop, session_id, id).await
+}
+
+/// Drags a value as `password_drag.rs` describes, and types it where no drop is taken, as
+/// `drop_typing.rs` does. Returns once it is over, with whether the text went to another window.
+async fn drag_entry(
+    field: Field, window: WebviewWindow, vault: State<'_, Shared>, desktop: State<'_, SharedDesktop>, session_id: Option<Value>, id: Option<Value>,
+) -> Result<Value, Value> {
+    let event = match field {
+        Field::LoginId => "login-id-drag",
+        Field::Password => "password-drag",
+    };
     let desktop = Arc::clone(&desktop);
     let handle = window.hwnd().map_err(|_| DesktopError::DragFailed.to_json())?.0 as isize;
     run(vault, move |vault| {
-        desktop.drag.require_enabled().map_err(|error| error.vault_error(403))?;
+        desktop.drag.require_enabled(field).map_err(|error| error.vault_error(403))?;
         let ticket = desktop.drag.ticket();
         // Asked after the ticket: hiding the window from here on cancels it.
         if desktop.hidden.load(Ordering::SeqCst) {
             return Err(DesktopError::DragFailed.vault_error(409));
         }
-        let password = vault.login_password(session_id.as_ref(), id.as_ref())?;
+        let value = match field {
+            Field::LoginId => vault.login_id(session_id.as_ref(), id.as_ref())?,
+            Field::Password => vault.login_password(session_id.as_ref(), id.as_ref())?,
+        };
         let current = Arc::clone(&desktop.vault);
         let session = Box::new(move |action: &mut dyn FnMut()| {
             current.require_session(session_id.as_ref()).is_ok() && current.while_unlocked(session_id.as_ref(), action).is_ok()
         });
-        let dragged = desktop.drag.begin(ticket, &password, session).map_err(|error| error.vault_error(409))?;
-        drop(password);
-        trace("password-drag-started");
+        let dragged = desktop.drag.begin(field, ticket, &value, session).map_err(|error| error.vault_error(409))?;
+        drop(value);
+        trace(&format!("{event}-started"));
         let (done, result) = std::sync::mpsc::channel();
         let text = Arc::clone(&dragged);
-        let label = format!("{}  ••••••", desktop.language.get().texts().password);
+        // The label names the field; it never shows the value.
+        let texts = desktop.language.get().texts();
+        let label = match field {
+            Field::LoginId => texts.login_id.to_string(),
+            Field::Password => format!("{}  ••••••", texts.password),
+        };
         let started = window.run_on_main_thread(move || {
             let _ = done.send(password_drag::run(windows::Win32::Foundation::HWND(handle as _), &text, &label));
         });
@@ -818,7 +845,7 @@ async fn entry_password_drag(
         };
         desktop.drag.finish(&dragged);
         let failed = |error: DesktopError| {
-            trace(&format!("password-drag-failed {}", error.code()));
+            trace(&format!("{event}-failed {}", error.code()));
             Err(error.vault_error(409))
         };
         let taken = match (outcome, typed) {
@@ -830,7 +857,7 @@ async fn entry_password_drag(
             (Some(Ok(Outcome::Taken)), _) => true,
             _ => return failed(DesktopError::DragFailed),
         };
-        trace(&format!("password-drag-ended {taken}"));
+        trace(&format!("{event}-ended {taken}"));
         Ok(json!(taken))
     })
     .await
@@ -1357,6 +1384,7 @@ fn main() {
             entry_favorite_set,
             entry_use_record,
             entry_url_open,
+            entry_login_id_drag,
             entry_password_drag,
             settings_auto_lock_set,
             settings_global_shortcut_get,
